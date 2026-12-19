@@ -4,11 +4,14 @@ Provides in-app notification persistence and optional email notifications
 for assignment publishing, submission receipts, evaluations, and deadline reminders.
 """
 
+import logging
 from typing import List, Optional
 from datetime import datetime, timezone
 from sqlalchemy.orm import Session
 import models
 from email_service import send_email, get_smtp_config
+
+logger = logging.getLogger(__name__)
 
 def create_notification(
     db: Session,
@@ -54,7 +57,7 @@ def create_notification(
                 send_email(user.email, f"[MetaGuard] {title}", html_body)
             except Exception as e:
                 # Do not block application flow if SMTP fails
-                pass
+                logger.warning(f"Notification email failed for user {user_id}: {e}")
 
     return notif
 
@@ -66,12 +69,14 @@ def notify_section_students(
     type: str = "assignment_published",
     link: Optional[str] = None
 ) -> int:
-    """Notify all students enrolled in the given sections."""
+    """Notify all active students enrolled in the given sections."""
     if not section_names:
         return 0
 
     students = db.query(models.User).filter(
-        models.User.role == "student",
+        models.User.role.in_(["student", "user"]),
+        models.User.is_deleted == False,
+        models.User.is_active == True,
         models.User.section_name.in_(section_names)
     ).all()
 

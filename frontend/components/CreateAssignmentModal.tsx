@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useEffect } from "react";
+import api from "@/lib/api";
 import {
   X,
   Calendar,
@@ -53,12 +54,12 @@ export function CreateAssignmentModal({
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Initialize default dates
+  // Initialize default dates and fetch sections
   useEffect(() => {
     if (isOpen) {
       const now = new Date();
       const inOneWeek = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
-      
+
       const formatLocal = (d: Date) => {
         const pad = (n: number) => String(n).padStart(2, "0");
         return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
@@ -68,12 +69,13 @@ export function CreateAssignmentModal({
       setDueDate(formatLocal(inOneWeek));
       setError(null);
 
-      // Fetch available sections
-      fetch("http://localhost:8000/sections", {
-        headers: { Authorization: `Bearer ${token}` },
-      })
-        .then((res) => (res.ok ? res.json() : []))
-        .then((data) => {
+      // Fetch available sections via configured API client
+      api
+        .get("/sections", {
+          headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+        })
+        .then((res) => {
+          const data = res.data;
           if (Array.isArray(data)) {
             setAvailableSections(data);
             if (data.length > 0 && selectedSectionIds.length === 0) {
@@ -81,7 +83,10 @@ export function CreateAssignmentModal({
             }
           }
         })
-        .catch((err) => console.error("Error fetching sections:", err));
+        .catch((err) => {
+          console.error("Error fetching sections:", err);
+          setError(err.response?.data?.detail || "Failed to load academic sections.");
+        });
     }
   }, [isOpen, token]);
 
@@ -124,16 +129,41 @@ export function CreateAssignmentModal({
       return;
     }
 
+    const startObj = startDate ? new Date(startDate) : null;
+    const dueObj = new Date(dueDate);
+    if (Number.isNaN(dueObj.getTime())) {
+      setError("Invalid due date.");
+      return;
+    }
+    if (startObj && !Number.isNaN(startObj.getTime()) && dueObj <= startObj) {
+      setError("Due date & time must be after the start date & time.");
+      return;
+    }
+
+    let lateIso: string | undefined;
+    if (allowLateSubmissions && lateDeadline) {
+      const lateObj = new Date(lateDeadline);
+      if (Number.isNaN(lateObj.getTime())) {
+        setError("Invalid late cutoff deadline.");
+        return;
+      }
+      if (lateObj <= dueObj) {
+        setError("Late cutoff deadline must be after the due date.");
+        return;
+      }
+      lateIso = lateObj.toISOString();
+    }
+
     const payload = {
       title: title.trim(),
       subject: subject.trim() || undefined,
       category,
       description: description.trim() || undefined,
       instructions: instructions.trim() || undefined,
-      start_date: startDate ? startDate.replace("T", " ") : undefined,
-      due_date: dueDate.replace("T", " "),
+      start_date: startObj && !Number.isNaN(startObj.getTime()) ? startObj.toISOString() : undefined,
+      due_date: dueObj.toISOString(),
       allow_late_submissions: allowLateSubmissions,
-      late_deadline: allowLateSubmissions && lateDeadline ? lateDeadline.replace("T", " ") : undefined,
+      late_deadline: lateIso,
       max_marks: Number(maxMarks),
       allowed_formats: allowedFormats.join(","),
       max_file_size_mb: Number(maxFileSizeMB),
@@ -143,24 +173,33 @@ export function CreateAssignmentModal({
 
     setIsLoading(true);
     try {
-      const response = await fetch("http://localhost:8000/assignments", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify(payload),
+      await api.post("/assignments", payload, {
+        headers: token ? { Authorization: `Bearer ${token}` } : undefined,
       });
 
-      if (!response.ok) {
-        const errData = await response.json().catch(() => ({}));
-        throw new Error(errData.detail || "Failed to create assignment");
-      }
+      // Reset form fields for next creation
+      setTitle("");
+      setSubject("");
+      setCategory("Assignment");
+      setDescription("");
+      setInstructions("");
+      setAllowLateSubmissions(false);
+      setLateDeadline("");
+      setMaxMarks(100);
+      setMaxFileSizeMB(50);
+      setAllowedFormats([".pdf", ".docx"]);
+      setStatus("Active");
+      setSelectedSectionIds(availableSections.length > 0 ? [availableSections[0].id] : []);
 
       onSuccess();
       onClose();
     } catch (err: any) {
-      setError(err.message || "An unexpected error occurred");
+      setError(
+        err.response?.data?.detail ||
+          err.response?.data?.message ||
+          err.message ||
+          "An unexpected error occurred"
+      );
     } finally {
       setIsLoading(false);
     }
@@ -288,32 +327,37 @@ export function CreateAssignmentModal({
           </div>
 
           {/* Dates & Schedule */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 p-4 rounded-xl bg-slate-50/70 dark:bg-slate-800/40 border border-slate-200/80 dark:border-slate-800">
-            <div className="space-y-1.5">
-              <label className="font-medium text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
-                <Clock className="w-4 h-4 text-emerald-500" />
-                Start Date & Time
-              </label>
-              <input
-                type="datetime-local"
-                value={startDate}
-                onChange={(e) => setStartDate(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/30 text-xs"
-              />
+          <div className="space-y-2 p-4 rounded-xl bg-slate-50/70 dark:bg-slate-800/40 border border-slate-200/80 dark:border-slate-800">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="space-y-1.5">
+                <label className="font-medium text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                  <Clock className="w-4 h-4 text-emerald-500" />
+                  Start Date &amp; Time
+                </label>
+                <input
+                  type="datetime-local"
+                  value={startDate}
+                  onChange={(e) => setStartDate(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/30 text-xs"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label className="font-medium text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                  <Calendar className="w-4 h-4 text-rose-500" />
+                  Due Date &amp; Time <span className="text-rose-500">*</span>
+                </label>
+                <input
+                  type="datetime-local"
+                  required
+                  value={dueDate}
+                  onChange={(e) => setDueDate(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/30 text-xs"
+                />
+              </div>
             </div>
-            <div className="space-y-1.5">
-              <label className="font-medium text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
-                <Calendar className="w-4 h-4 text-rose-500" />
-                Due Date & Time <span className="text-rose-500">*</span>
-              </label>
-              <input
-                type="datetime-local"
-                required
-                value={dueDate}
-                onChange={(e) => setDueDate(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/30 text-xs"
-              />
-            </div>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              Entered in your local timezone (e.g. IST) and converted to UTC automatically when saved.
+            </p>
           </div>
 
           {/* Late Policy */}

@@ -101,7 +101,26 @@ export default function MetricDetailDrawer({
   const prevMetric = currentIndex > 0 ? METRIC_ORDER[currentIndex - 1] : null;
   const nextMetric = currentIndex < METRIC_ORDER.length - 1 ? METRIC_ORDER[currentIndex + 1] : null;
 
-  const overallScore = data.overall_similarity !== null && data.overall_similarity !== undefined ? Number(data.overall_similarity) : null;
+  const overallScore =
+    data.overall_similarity !== null && data.overall_similarity !== undefined && Number(data.overall_similarity) >= 0
+      ? Number(data.overall_similarity)
+      : null;
+  const analysisStatus: string = data.analysis_status || "Completed";
+  const isAnalysisUnavailable =
+    analysisStatus === "Analysis Failed" ||
+    analysisStatus === "Pending Analysis" ||
+    analysisStatus === "Processing";
+  const formatPct = (val: any) => {
+    if (val === null || val === undefined || Number.isNaN(Number(val))) return "N/A";
+    const num = Number(val);
+    if (num < 0) return "Unavailable";
+    return `${num.toFixed(0)}%`;
+  };
+  const formatEvidencePct = (val: any) => {
+    if (val === null || val === undefined || Number.isNaN(Number(val))) return "100%";
+    const num = Number(val);
+    return `${num <= 1 ? Math.round(num * 100) : Math.round(num)}%`;
+  };
   const breakdown = data.breakdown || {};
   const stats = data.match_statistics || {};
   const heatmap = data.page_heatmap || [];
@@ -166,19 +185,23 @@ export default function MetricDetailDrawer({
                   <p className="text-xs uppercase font-semibold text-muted-foreground">Aggregated Similarity Score</p>
                   <p
                     className={`text-4xl font-extrabold mt-1 ${
-                      overallScore === null
+                      isAnalysisUnavailable || overallScore === null
                         ? "text-muted-foreground"
-                        : overallScore >= 60
+                        : overallScore >= 80
                         ? "text-red-500"
                         : overallScore >= 30
                         ? "text-amber-500"
                         : "text-emerald-500"
                     }`}
                   >
-                    {overallScore !== null ? `${overallScore.toFixed(0)}%` : "N/A"}
+                    {isAnalysisUnavailable || overallScore === null ? "N/A" : `${overallScore.toFixed(0)}%`}
                   </p>
                   <p className="text-xs text-muted-foreground mt-1">
-                    {data.detection_method === "exact_hash"
+                    {analysisStatus === "Analysis Failed"
+                      ? "Analysis Failed — Reprocess Required"
+                      : analysisStatus === "Pending Analysis" || analysisStatus === "Processing"
+                      ? `${analysisStatus} — Score Pending`
+                      : data.detection_method === "exact_hash"
                       ? "Binary Exact Copy (Identical byte-for-byte)"
                       : data.detection_method === "exact_content"
                       ? "Content Exact Copy (Identical normalized text)"
@@ -230,10 +253,14 @@ export default function MetricDetailDrawer({
                 <div className="p-4 rounded-xl border border-border bg-muted/20 space-y-2">
                   <h4 className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Analysis Summary</h4>
                   <p className="text-xs text-foreground/90 leading-relaxed italic">
-                    {overallScore !== null && overallScore >= 90
-                      ? `Very high textual overlap detected (${overallScore.toFixed(0)}%). The submission closely matches the reference document across sentences, paragraphs, and content.`
-                      : overallScore !== null && overallScore >= 60
-                      ? `Significant similarity detected (${overallScore.toFixed(0)}%). Substantial portions match or paraphrase the reference document.`
+                    {analysisStatus === "Analysis Failed"
+                      ? "Automated plagiarism analysis failed for this submission. This result is unavailable and must NOT be treated as clean."
+                      : isAnalysisUnavailable
+                      ? `Plagiarism analysis is currently ${analysisStatus}. Check back after processing completes.`
+                      : overallScore !== null && overallScore >= 99.9
+                      ? `Exact duplicate match detected (${overallScore.toFixed(0)}%).`
+                      : overallScore !== null && overallScore >= 80
+                      ? `High similarity detected (${overallScore.toFixed(0)}%). Substantial portions match or paraphrase the reference document.`
                       : overallScore !== null && overallScore >= 30
                       ? `Moderate similarity detected (${overallScore.toFixed(0)}%). Some sections overlap with the reference document.`
                       : "Low similarity detected. The document appears largely independent."}
@@ -250,7 +277,7 @@ export default function MetricDetailDrawer({
                 <div>
                   <p className="text-xs uppercase font-semibold text-muted-foreground">Binary SHA-256 Hash Match</p>
                   <p className="text-3xl font-extrabold mt-1 text-foreground">
-                    {breakdown["Exact Match"] !== undefined ? `${breakdown["Exact Match"].toFixed(0)}%` : "0%"}
+                    {breakdown["Exact Match"] !== undefined ? formatPct(breakdown["Exact Match"]) : "0%"}
                   </p>
                 </div>
                 <div className="p-3 rounded-xl bg-primary/10 text-primary">
@@ -288,7 +315,7 @@ export default function MetricDetailDrawer({
                 <div>
                   <p className="text-xs uppercase font-semibold text-muted-foreground">Normalized Character 4-Gram Overlap</p>
                   <p className="text-3xl font-extrabold mt-1 text-foreground">
-                    {breakdown["Normalized Content"] !== undefined ? `${breakdown["Normalized Content"].toFixed(0)}%` : "N/A"}
+                    {formatPct(breakdown["Normalized Content"])}
                   </p>
                 </div>
                 <div className="p-3 rounded-xl bg-primary/10 text-primary">
@@ -314,7 +341,7 @@ export default function MetricDetailDrawer({
                 <div>
                   <p className="text-xs uppercase font-semibold text-muted-foreground">TF-IDF Lexical Similarity</p>
                   <p className="text-3xl font-extrabold mt-1 text-foreground">
-                    {breakdown["Lexical Similarity"] !== undefined ? `${breakdown["Lexical Similarity"].toFixed(0)}%` : "N/A"}
+                    {formatPct(breakdown["Lexical Similarity"])}
                   </p>
                 </div>
                 <div className="p-3 rounded-xl bg-primary/10 text-primary">
@@ -368,7 +395,7 @@ export default function MetricDetailDrawer({
                 <div>
                   <p className="text-xs uppercase font-semibold text-muted-foreground">Sentence Similarity Overlap</p>
                   <p className="text-3xl font-extrabold mt-1 text-foreground">
-                    {breakdown["Sentence Similarity"] !== undefined ? `${breakdown["Sentence Similarity"].toFixed(0)}%` : "N/A"}
+                    {formatPct(breakdown["Sentence Similarity"])}
                   </p>
                   <p className="text-xs text-muted-foreground mt-1">
                     Matched: {stats["Matched Sentences"] ?? 0} of {stats["Total Sentences"] ?? 0} total sentences
@@ -397,7 +424,7 @@ export default function MetricDetailDrawer({
                     >
                       <div className="flex items-center justify-between font-semibold mb-1">
                         <span>Sentence #{idx + 1}</span>
-                        <span>{s.score ? `${(s.score * 100).toFixed(0)}% match` : "Flagged"}</span>
+                        <span>{s.score !== undefined && s.score !== null ? `${formatEvidencePct(s.score)} match` : "Flagged"}</span>
                       </div>
                       <p className="italic leading-relaxed">&ldquo;{s.text}&rdquo;</p>
                     </div>
@@ -416,7 +443,7 @@ export default function MetricDetailDrawer({
                 <div>
                   <p className="text-xs uppercase font-semibold text-muted-foreground">Paragraph Similarity</p>
                   <p className="text-3xl font-extrabold mt-1 text-foreground">
-                    {breakdown["Paragraph Similarity"] !== undefined ? `${breakdown["Paragraph Similarity"].toFixed(0)}%` : "N/A"}
+                    {formatPct(breakdown["Paragraph Similarity"])}
                   </p>
                   <p className="text-xs text-muted-foreground mt-1">
                     Matched: {stats["Matched Paragraphs"] ?? 0} of {stats["Total Paragraphs"] ?? 0} paragraphs
@@ -549,7 +576,7 @@ export default function MetricDetailDrawer({
                           ev.color === "yellow" ? "bg-yellow-500/10 text-yellow-600 dark:text-yellow-400" :
                           "bg-orange-500/10 text-orange-600 dark:text-orange-400"
                         }`}>
-                          {ev.match_type || "Match"} ({ev.score ? Math.round(ev.score) : 100}%)
+                          {ev.match_type || "Match"} ({formatEvidencePct(ev.score)})
                         </span>
                       </div>
                       
@@ -576,7 +603,7 @@ export default function MetricDetailDrawer({
                       <div className="flex items-center justify-between text-muted-foreground font-semibold">
                         <span>Excerpt #{idx + 1}</span>
                         <span className={s.color === "red" ? "text-red-500" : "text-amber-500"}>
-                          {s.score ? `${(s.score * 100).toFixed(0)}% match` : "Exact match"}
+                          {s.score !== undefined && s.score !== null ? `${formatEvidencePct(s.score)} match` : "Exact match"}
                         </span>
                       </div>
                       <p className="text-foreground leading-relaxed">&ldquo;{s.text}&rdquo;</p>

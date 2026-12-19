@@ -35,6 +35,7 @@ export default function FacultyDashboard() {
   const [searchQuery, setSearchQuery] = useState("");
   const [filterSection, setFilterSection] = useState("");
   const [filterStatus, setFilterStatus] = useState("");
+  const [filterAssignmentId, setFilterAssignmentId] = useState<string>("");
 
   const [compareUploadId, setCompareUploadId] = useState<number | null>(null);
   const [previewUpload, setPreviewUpload] = useState<any>(null);
@@ -44,6 +45,7 @@ export default function FacultyDashboard() {
   const [feedbackComments, setFeedbackComments] = useState("");
   const [savingFeedback, setSavingFeedback] = useState(false);
   const [feedbackSuccess, setFeedbackSuccess] = useState(false);
+  const [feedbackError, setFeedbackError] = useState("");
 
   // Assignments manager state
   const [activeTab, setActiveTab] = useState<'submissions' | 'assignments'>('submissions');
@@ -89,12 +91,13 @@ export default function FacultyDashboard() {
     if (!feedbackUpload) return;
     setSavingFeedback(true);
     setFeedbackSuccess(false);
+    setFeedbackError("");
 
     try {
+      // Do not send marks from faculty — backend strictly reserves marks for evaluators/HOD/admin
       await api.post(`/evaluations/${feedbackUpload.id}`, {
-        marks: feedbackUpload.marks, // preserve existing marks
-        max_marks: 100.0,
-        status: feedbackUpload.evaluation_status || "Evaluation Completed",
+        max_marks: feedbackUpload.max_marks || 100.0,
+        status: feedbackUpload.evaluation_status || "Pending Evaluation",
         decision: feedbackUpload.decision || "Cleared",
         comments: feedbackComments,
       });
@@ -106,7 +109,7 @@ export default function FacultyDashboard() {
         setFeedbackUpload(null);
       }, 1500);
     } catch (err: any) {
-      alert(err.response?.data?.detail || "Failed to submit faculty feedback.");
+      setFeedbackError(err.response?.data?.detail || "Failed to submit faculty feedback.");
     } finally {
       setSavingFeedback(false);
     }
@@ -134,17 +137,21 @@ export default function FacultyDashboard() {
       (s.registration_number && s.registration_number.toLowerCase().includes(searchQuery.toLowerCase()));
 
     const matchesSection = filterSection ? s.section_name === filterSection : true;
+    const matchesAssignment = filterAssignmentId ? String(s.assignment_id) === filterAssignmentId : true;
 
     let matchesStatus = true;
+    const isCompleted = !s.analysis_status || s.analysis_status === "Completed";
     if (filterStatus === "flagged") {
-      matchesStatus = s.similarity_score >= 60.0;
+      matchesStatus = isCompleted && s.similarity_score !== null && s.similarity_score !== undefined && s.similarity_score >= 80.0;
     } else if (filterStatus === "clean") {
-      matchesStatus = s.similarity_score < 30.0;
+      matchesStatus = isCompleted && s.similarity_score !== null && s.similarity_score !== undefined && s.similarity_score < 30.0;
+    } else if (filterStatus === "failed") {
+      matchesStatus = s.analysis_status === "Analysis Failed" || s.analysis_status === "Pending Analysis" || s.analysis_status === "Processing";
     } else if (filterStatus === "evaluated") {
       matchesStatus = s.evaluation_status === "Evaluation Completed";
     }
 
-    return matchesSearch && matchesSection && matchesStatus;
+    return matchesSearch && matchesSection && matchesAssignment && matchesStatus;
   });
 
   return (
@@ -202,6 +209,12 @@ export default function FacultyDashboard() {
           token={token}
           onCreateClick={() => setIsCreateModalOpen(true)}
           refreshTrigger={refreshAssignmentsTrigger}
+          headingTitle="Coursework & My Created Assignments"
+          headingSubtitle="Manage assignments you created and evaluate their submissions. Assignments owned by other creators appear read-only."
+          onOpenSubmissions={(aid) => {
+            setFilterAssignmentId(String(aid));
+            setActiveTab("submissions");
+          }}
         />
       ) : (
         <>
@@ -222,7 +235,7 @@ export default function FacultyDashboard() {
           <div>
             <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">High Overlap Flagged</p>
             <p className="text-3xl font-bold mt-1.5 text-red-500">{analytics?.flagged_submissions || 0}</p>
-            <p className="text-xs text-muted-foreground mt-1">&ge; 60% similarity threshold</p>
+            <p className="text-xs text-muted-foreground mt-1">&ge; 80% similarity threshold</p>
           </div>
           <div className="p-3 rounded-xl bg-red-500/10 text-red-500">
             <AlertTriangle className="w-6 h-6" />
@@ -233,7 +246,11 @@ export default function FacultyDashboard() {
           <div>
             <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Verified Clean</p>
             <p className="text-3xl font-bold mt-1.5 text-emerald-500">{analytics?.clean_submissions || 0}</p>
-            <p className="text-xs text-muted-foreground mt-1">&lt; 30% low similarity</p>
+            <p className="text-xs text-muted-foreground mt-1">
+              {analytics?.analysis_failed_count || analytics?.pending_analysis_count
+                ? `${(analytics.analysis_failed_count || 0) + (analytics.pending_analysis_count || 0)} pending/failed excluded`
+                : "< 30% low similarity"}
+            </p>
           </div>
           <div className="p-3 rounded-xl bg-emerald-500/10 text-emerald-500">
             <ShieldCheck className="w-6 h-6" />
@@ -267,6 +284,15 @@ export default function FacultyDashboard() {
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
+            {filterAssignmentId && (
+              <button
+                type="button"
+                onClick={() => setFilterAssignmentId("")}
+                className="px-2.5 py-1 text-xs font-semibold rounded-full bg-primary/10 text-primary border border-primary/20 hover:bg-primary/20 transition"
+              >
+                Assignment #{filterAssignmentId} ×
+              </button>
+            )}
             {/* Search */}
             <div className="relative">
               <Search className="w-4 h-4 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2" />
@@ -300,8 +326,9 @@ export default function FacultyDashboard() {
               className="px-3 py-1.5 text-xs rounded-xl border border-border bg-card text-foreground focus:outline-none focus:ring-2 focus:ring-primary"
             >
               <option value="">All Statuses</option>
-              <option value="flagged">Flagged High Similarity (&ge;60%)</option>
+              <option value="flagged">Flagged High Similarity (&ge;80%)</option>
               <option value="clean">Clean Low Similarity (&lt;30%)</option>
+              <option value="failed">Pending / Analysis Failed</option>
               <option value="evaluated">Evaluation Completed</option>
             </select>
           </div>
@@ -323,9 +350,15 @@ export default function FacultyDashboard() {
             <tbody className="divide-y divide-border text-foreground font-medium">
               {filteredSubmissions.length > 0 ? (
                 filteredSubmissions.map((sub) => {
-                  const score = Number(sub.similarity_score || 0);
-                  const isHigh = score >= 60;
-                  const isMed = score >= 30 && score < 60;
+                  const isUnavailable =
+                    sub.analysis_status === "Analysis Failed" ||
+                    sub.analysis_status === "Pending Analysis" ||
+                    sub.analysis_status === "Processing" ||
+                    sub.similarity_score === null ||
+                    sub.similarity_score === undefined;
+                  const score = Number(sub.similarity_score ?? 0);
+                  const isHigh = !isUnavailable && score >= 80;
+                  const isMed = !isUnavailable && score >= 30 && score < 80;
                   return (
                     <tr key={sub.id} className="hover:bg-muted/30 transition-colors">
                       <td className="px-5 py-4">
@@ -343,21 +376,33 @@ export default function FacultyDashboard() {
                       </td>
                       <td className="px-5 py-4">
                         <div className="flex items-center gap-2">
-                          <span
-                            className={`px-2.5 py-1 rounded-full text-xs font-bold ${
-                              isHigh
-                                ? "bg-red-500/10 text-red-500 border border-red-500/20"
-                                : isMed
-                                ? "bg-amber-500/10 text-amber-500 border border-amber-500/20"
-                                : "bg-emerald-500/10 text-emerald-500 border border-emerald-500/20"
-                            }`}
-                          >
-                            {score.toFixed(0)}%
-                          </span>
-                          {sub.duplicate_type && (
-                            <span className="text-[10px] text-muted-foreground capitalize">
-                              {sub.duplicate_type}
+                          {isUnavailable ? (
+                            <span className={`px-2.5 py-1 rounded-full text-xs font-bold border ${
+                              sub.analysis_status === "Analysis Failed"
+                                ? "bg-rose-500/10 text-rose-500 border-rose-500/20"
+                                : "bg-amber-500/10 text-amber-500 border-amber-500/20"
+                            }`}>
+                              {sub.analysis_status && sub.analysis_status !== "Completed" ? sub.analysis_status : "Unavailable"}
                             </span>
+                          ) : (
+                            <>
+                              <span
+                                className={`px-2.5 py-1 rounded-full text-xs font-bold ${
+                                  isHigh
+                                    ? "bg-red-500/10 text-red-500 border border-red-500/20"
+                                    : isMed
+                                    ? "bg-amber-500/10 text-amber-500 border border-amber-500/20"
+                                    : "bg-emerald-500/10 text-emerald-500 border border-emerald-500/20"
+                                }`}
+                              >
+                                {score.toFixed(0)}%
+                              </span>
+                              {sub.duplicate_type && (
+                                <span className="text-[10px] text-muted-foreground capitalize">
+                                  {sub.duplicate_type}
+                                </span>
+                              )}
+                            </>
                           )}
                         </div>
                       </td>
@@ -378,7 +423,7 @@ export default function FacultyDashboard() {
                         </span>
                         {sub.marks !== null && sub.marks !== undefined && (
                           <span className="ml-2 text-xs font-bold text-foreground">
-                            {sub.marks}/100
+                            {sub.marks}/{sub.max_marks || 100}
                           </span>
                         )}
                       </td>
@@ -395,19 +440,32 @@ export default function FacultyDashboard() {
                             onClick={() => {
                               setFeedbackUpload(sub);
                               setFeedbackComments(sub.comments || "");
+                              setFeedbackError("");
+                              setFeedbackSuccess(false);
                             }}
                             className="p-1.5 rounded-lg border border-border hover:bg-accent text-muted-foreground hover:text-foreground transition-colors"
                             title="Provide Faculty Feedback"
                           >
                             <MessageSquare className="w-4 h-4" />
                           </button>
-                          <button
-                            onClick={() => setCompareUploadId(sub.id)}
-                            className="px-3 py-1.5 bg-primary/10 hover:bg-primary/20 text-primary border border-primary/20 rounded-lg text-xs font-semibold transition-colors flex items-center gap-1.5"
-                          >
-                            <BarChart3 className="w-3.5 h-3.5" />
-                            <span>Inspect Analysis</span>
-                          </button>
+                          {sub.can_evaluate ? (
+                            <button
+                              onClick={() => setCompareUploadId(sub.id)}
+                              className="px-3 py-1.5 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20 rounded-lg text-xs font-semibold transition-colors flex items-center gap-1.5"
+                              title="Evaluate, Record Marks & Compare"
+                            >
+                              <BarChart3 className="w-3.5 h-3.5" />
+                              <span>Evaluate &amp; Compare</span>
+                            </button>
+                          ) : (
+                            <button
+                              onClick={() => setCompareUploadId(sub.id)}
+                              className="px-3 py-1.5 bg-primary/10 hover:bg-primary/20 text-primary border border-primary/20 rounded-lg text-xs font-semibold transition-colors flex items-center gap-1.5"
+                            >
+                              <BarChart3 className="w-3.5 h-3.5" />
+                              <span>Inspect Analysis</span>
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -442,7 +500,8 @@ export default function FacultyDashboard() {
       {compareUploadId && (
         <DuplicateCompareModal
           uploadId={compareUploadId}
-          onClose={() => setCompareUploadId(null)}
+          onClose={() => { setCompareUploadId(null); fetchData(); }}
+          onUpdated={fetchData}
         />
       )}
 
@@ -480,11 +539,22 @@ export default function FacultyDashboard() {
               </p>
               {feedbackUpload.marks !== null && (
                 <p>
-                  Evaluator Marks: <span className="font-semibold text-blue-500">{feedbackUpload.marks}/100</span> (Faculty cannot override evaluator marks)
+                  Evaluator Marks: <span className="font-semibold text-blue-500">{feedbackUpload.marks}/{feedbackUpload.max_marks || 100}</span>
+                </p>
+              )}
+              {feedbackUpload.can_evaluate === false && (
+                <p className="mt-2 p-2 rounded-lg bg-amber-500/10 border border-amber-500/20 text-amber-600 dark:text-amber-400 font-medium">
+                  Read-Only: Only the assignment creator/owner or an Administrator can submit feedback or evaluation for this assignment.
                 </p>
               )}
             </div>
 
+            {feedbackError && (
+              <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-600 dark:text-rose-400 text-xs flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span>{feedbackError}</span>
+              </div>
+            )}
             {feedbackSuccess && (
               <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-600 dark:text-emerald-400 text-xs flex items-center gap-2">
                 <CheckCircle className="w-4 h-4" />
@@ -500,10 +570,11 @@ export default function FacultyDashboard() {
                 <textarea
                   rows={4}
                   required
+                  disabled={feedbackUpload.can_evaluate === false}
                   placeholder="Enter academic feedback, integrity notes, or advice for the student..."
                   value={feedbackComments}
                   onChange={(e) => setFeedbackComments(e.target.value)}
-                  className="w-full p-3 text-xs rounded-xl border border-border bg-muted/40 text-foreground focus:outline-none focus:ring-2 focus:ring-primary leading-relaxed"
+                  className="w-full p-3 text-xs rounded-xl border border-border bg-muted/40 text-foreground focus:outline-none focus:ring-2 focus:ring-primary leading-relaxed disabled:opacity-60"
                 />
               </div>
 
@@ -513,20 +584,22 @@ export default function FacultyDashboard() {
                   onClick={() => setFeedbackUpload(null)}
                   className="px-4 py-2 rounded-xl border border-border text-xs font-medium hover:bg-muted text-muted-foreground"
                 >
-                  Cancel
+                  {feedbackUpload.can_evaluate === false ? "Close" : "Cancel"}
                 </button>
-                <button
-                  type="submit"
-                  disabled={savingFeedback}
-                  className="px-4 py-2 rounded-xl bg-primary text-white text-xs font-semibold hover:bg-primary/90 flex items-center gap-1.5 shadow-sm"
-                >
-                  {savingFeedback ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <Send className="w-3.5 h-3.5" />
-                  )}
-                  <span>Save Feedback</span>
-                </button>
+                {feedbackUpload.can_evaluate !== false && (
+                  <button
+                    type="submit"
+                    disabled={savingFeedback}
+                    className="px-4 py-2 rounded-xl bg-primary text-white text-xs font-semibold hover:bg-primary/90 flex items-center gap-1.5 shadow-sm"
+                  >
+                    {savingFeedback ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Send className="w-3.5 h-3.5" />
+                    )}
+                    <span>Save Feedback</span>
+                  </button>
+                )}
               </div>
             </form>
           </div>

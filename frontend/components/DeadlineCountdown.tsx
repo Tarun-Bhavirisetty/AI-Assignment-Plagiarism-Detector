@@ -10,7 +10,25 @@ interface DeadlineCountdownProps {
   lateDeadline?: string | null;
   isSubmitted?: boolean;
   isLate?: boolean;
+  isDeactivated?: boolean;
   compact?: boolean;
+}
+
+function formatIST(dateStr: string): string {
+  try {
+    return (
+      new Date(dateStr).toLocaleString("en-IN", {
+        timeZone: "Asia/Kolkata",
+        day: "2-digit",
+        month: "short",
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: true,
+      }) + " IST"
+    );
+  } catch {
+    return dateStr;
+  }
 }
 
 export function DeadlineCountdown({
@@ -20,6 +38,7 @@ export function DeadlineCountdown({
   lateDeadline,
   isSubmitted = false,
   isLate = false,
+  isDeactivated = false,
   compact = false,
 }: DeadlineCountdownProps) {
   const [timeLeft, setTimeLeft] = useState<{
@@ -40,6 +59,15 @@ export function DeadlineCountdown({
       return;
     }
 
+    if (isDeactivated) {
+      setTimeLeft({
+        status: "closed",
+        displayText: "Temporarily Unavailable",
+        subText: `Disabled by evaluator · Due ${formatIST(dueDate)}`,
+      });
+      return;
+    }
+
     function calculate() {
       const now = new Date().getTime();
       const dueTime = new Date(dueDate).getTime();
@@ -55,7 +83,7 @@ export function DeadlineCountdown({
         return {
           status: "upcoming" as const,
           displayText: `Starts In < ${days}d ${hours}h ${minutes}m >`,
-          subText: `Opens ${new Date(startDate!).toLocaleString()}`,
+          subText: `Opens ${formatIST(startDate!)}`,
         };
       }
 
@@ -67,7 +95,7 @@ export function DeadlineCountdown({
             return {
               status: "closed" as const,
               displayText: "Deadline Closed",
-              subText: "Late submission window ended",
+              subText: `Late window ended ${formatIST(lateDeadline!)}`,
             };
           }
           const diff = lateTime ? lateTime - now : 0;
@@ -77,19 +105,19 @@ export function DeadlineCountdown({
             return {
               status: "late_open" as const,
               displayText: `Late Window < ${hours}h ${minutes}m left >`,
-              subText: "Late penalty may apply",
+              subText: `Closes ${formatIST(lateDeadline!)}`,
             };
           }
           return {
             status: "late_open" as const,
             displayText: "Late Submissions Allowed",
-            subText: "Marks penalty may apply",
+            subText: `Original due: ${formatIST(dueDate)}`,
           };
         } else {
           return {
             status: "closed" as const,
             displayText: "Deadline Closed",
-            subText: "Submissions no longer accepted",
+            subText: `Ended ${formatIST(dueDate)}`,
           };
         }
       }
@@ -108,21 +136,21 @@ export function DeadlineCountdown({
         return {
           status: "urgent" as const,
           displayText: `< 00h ${pad(minutes)}m ${pad(seconds)}s >`,
-          subText: "Urgent: Closing shortly!",
+          subText: `Due ${formatIST(dueDate)}`,
         };
       } else if (diff < 1000 * 60 * 60 * 24) {
         // Less than 24 hours -> Warning Amber
         return {
           status: "warning" as const,
           displayText: `< ${hours}h ${minutes}m ${pad(seconds)}s >`,
-          subText: "Due today!",
+          subText: `Due ${formatIST(dueDate)}`,
         };
       } else {
         // More than 24 hours -> Standard Green / Slate
         return {
           status: "active" as const,
           displayText: `< ${days} Days ${pad(hours)} Hours ${pad(minutes)} Mins >`,
-          subText: `Due ${new Date(dueDate).toLocaleDateString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}`,
+          subText: `Due ${formatIST(dueDate)}`,
         };
       }
     }
@@ -133,7 +161,7 @@ export function DeadlineCountdown({
     }, 1000);
 
     return () => clearInterval(interval);
-  }, [dueDate, startDate, allowLateSubmissions, lateDeadline, isSubmitted, isLate]);
+  }, [dueDate, startDate, allowLateSubmissions, lateDeadline, isSubmitted, isLate, isDeactivated]);
 
   const badgeStyles = {
     submitted: "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/30",

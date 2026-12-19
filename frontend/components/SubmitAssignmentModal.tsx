@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useState, useRef } from "react";
+import React, { useState, useRef, useEffect } from "react";
+import api from "@/lib/api";
 import {
   X,
   UploadCloud,
@@ -25,18 +26,46 @@ export interface AssignmentItem {
   start_date: string;
   due_date: string;
   allow_late_submissions: boolean;
-  late_deadline?: string;
+  late_deadline?: string | null;
   max_marks: number;
   allowed_formats: string;
   max_file_size_mb: number;
   status: string;
+  section_name?: string;
+  section_is_active?: boolean;
+  is_available?: boolean;
+  availability_state?: string;
+  block_reason?: string | null;
   is_submitted?: boolean;
   submission_status?: string;
+  analysis_status?: string;
+  evaluation_status?: string;
+  similarity_status?: string | null;
+  similarity_score?: number | null;
   submitted_at?: string;
   is_late?: boolean;
-  marks_awarded?: number;
-  evaluation_feedback?: string;
+  marks_awarded?: number | null;
+  evaluation_feedback?: string | null;
+  evaluation_decision?: string | null;
+  my_submission?: any;
 }
+
+const formatIST = (iso?: string | null) => {
+  if (!iso) return "N/A";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return (
+    d.toLocaleString("en-IN", {
+      timeZone: "Asia/Kolkata",
+      day: "2-digit",
+      month: "short",
+      year: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: true,
+    }) + " IST"
+  );
+};
 
 interface SubmitAssignmentModalProps {
   isOpen: boolean;
@@ -60,14 +89,40 @@ export function SubmitAssignmentModal({
   const [uploadProgress, setUploadProgress] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const [warningMsg, setWarningMsg] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (isOpen) {
+      setFile(null);
+      setError(null);
+      setSuccessMsg(null);
+      setWarningMsg(null);
+      setUploadProgress(null);
+    }
+  }, [isOpen, assignment?.id]);
 
   if (!isOpen || !assignment) return null;
 
-  const now = new Date().getTime();
-  const dueTime = new Date(assignment.due_date).getTime();
-  const isPastDue = now > dueTime;
-  const isClosed = isPastDue && !assignment.allow_late_submissions;
+  const now = Date.now();
+  const startTime = assignment.start_date ? new Date(assignment.start_date).getTime() : 0;
+  const dueTime = assignment.due_date ? new Date(assignment.due_date).getTime() : 0;
+  const lateTime = assignment.late_deadline ? new Date(assignment.late_deadline).getTime() : 0;
+  const isDeactivated =
+    ["Draft", "Closed", "Archived"].includes(assignment.status) ||
+    assignment.section_is_active === false ||
+    assignment.availability_state === "deactivated" ||
+    assignment.availability_state === "section_deactivated";
+  const isFuture = startTime > 0 && now < startTime;
+  const isPastDue = dueTime > 0 && now > dueTime;
+  const isPastLateDeadline =
+    assignment.allow_late_submissions && lateTime > 0 && now > lateTime;
+  const computedClosed =
+    isDeactivated ||
+    isFuture ||
+    (isPastDue && (!assignment.allow_late_submissions || isPastLateDeadline));
+  const isClosed =
+    typeof assignment.is_available === "boolean" ? !assignment.is_available : computedClosed;
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     setError(null);
@@ -84,9 +139,11 @@ export function SubmitAssignmentModal({
       // Validate extension
       const allowedExts = (assignment.allowed_formats || ".pdf,.docx,.txt")
         .split(",")
-        .map((ext) => ext.trim().toLowerCase());
-      const ext = "." + selected.name.split(".").pop()?.toLowerCase();
-      if (!allowedExts.includes(ext)) {
+        .map((ext) => ext.trim().toLowerCase())
+        .filter(Boolean);
+      const parts = selected.name.split(".");
+      const ext = parts.length > 1 ? "." + parts.pop()?.toLowerCase() : "";
+      if (allowedExts.length > 0 && !allowedExts.includes(ext)) {
         setError(`File type not allowed. Allowed formats: ${assignment.allowed_formats}`);
         return;
       }
@@ -102,11 +159,13 @@ export function SubmitAssignmentModal({
       return;
     }
     if (isClosed) {
-      setError("Submissions are closed for this assignment.");
+      setError(assignment.block_reason || "Submissions are closed for this assignment.");
       return;
     }
 
     setError(null);
+    setSuccessMsg(null);
+    setWarningMsg(null);
     setIsUploading(true);
     setUploadProgress("Uploading assignment document & running AI similarity checks...");
 
@@ -119,32 +178,49 @@ export function SubmitAssignmentModal({
     }
 
     try {
-      const res = await fetch("http://localhost:8000/upload", {
-        method: "POST",
+      const res = await api.post("/upload", formData, {
         headers: {
-          Authorization: `Bearer ${token}`,
+          "Content-Type": "multipart/form-data",
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },
-        body: formData,
       });
 
-      if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
-        throw new Error(data.detail || "Submission failed");
+      const resData = res.data || {};
+      if (resData.analysis_status === "Analysis Failed" || resData.analysis_warning) {
+        setSuccessMsg(
+          resData.is_late
+            ? "Assignment submitted and saved (marked Late)."
+            : "Assignment submitted and saved."
+        );
+        setWarningMsg(
+          resData.analysis_warning ||
+            "Your file was saved successfully, but automated plagiarism analysis needs retry."
+        );
+      } else {
+        setSuccessMsg(
+          resData.is_late
+            ? "Assignment submitted successfully (marked Late as per course schedule)."
+            : "Assignment submitted successfully! AI similarity analysis completed."
+        );
       }
-
-      const resData = await res.json();
-      setSuccessMsg(
-        resData.is_late
-          ? "Assignment submitted successfully (marked Late as per course schedule)."
-          : "Assignment submitted successfully! AI similarity analysis completed."
-      );
 
       setTimeout(() => {
         onSuccess();
         onClose();
       }, 1500);
     } catch (err: any) {
-      setError(err.message || "Failed to submit assignment");
+      const status = err.response?.status;
+      if (status === 401) {
+        setError("Your session has expired. Please sign in again and retry your submission.");
+      } else if (err.response?.data?.detail) {
+        setError(String(err.response.data.detail));
+      } else if (err.response?.data?.message) {
+        setError(String(err.response.data.message));
+      } else if (err.message === "Network Error") {
+        setError("Network error: Could not reach the MetaGuard server. Please check your connection.");
+      } else {
+        setError(err.message || "Failed to submit assignment.");
+      }
     } finally {
       setIsUploading(false);
       setUploadProgress(null);
@@ -166,7 +242,7 @@ export function SubmitAssignmentModal({
               </h2>
             </div>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Target Section: <span className="font-semibold text-slate-700 dark:text-slate-300">{studentSection}</span> • Max Marks: {assignment.max_marks}
+              Target Section: <span className="font-semibold text-slate-700 dark:text-slate-300">{studentSection || "Unassigned"}</span> • Max Marks: {assignment.max_marks}
             </p>
           </div>
           <button
@@ -184,11 +260,11 @@ export function SubmitAssignmentModal({
             <div className="text-xs space-y-1">
               <span className="font-medium text-slate-600 dark:text-slate-300 flex items-center gap-1.5">
                 <Calendar className="w-3.5 h-3.5 text-indigo-500" />
-                Due: {new Date(assignment.due_date).toLocaleString()}
+                Due: {formatIST(assignment.due_date)}
               </span>
               {assignment.allow_late_submissions && (
                 <span className="text-[11px] text-amber-600 dark:text-amber-400 block">
-                  Late submissions are permitted
+                  Late submissions permitted{assignment.late_deadline ? ` until ${formatIST(assignment.late_deadline)}` : ""}
                 </span>
               )}
             </div>
@@ -196,9 +272,10 @@ export function SubmitAssignmentModal({
               dueDate={assignment.due_date}
               startDate={assignment.start_date}
               allowLateSubmissions={assignment.allow_late_submissions}
-              lateDeadline={assignment.late_deadline}
+              lateDeadline={assignment.late_deadline || undefined}
               isSubmitted={assignment.is_submitted}
               isLate={assignment.is_late}
+              isDeactivated={isDeactivated}
             />
           </div>
 
@@ -225,6 +302,12 @@ export function SubmitAssignmentModal({
             <div className="flex items-start gap-2 p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-600 dark:text-emerald-400 text-xs">
               <CheckCircle2 className="w-4 h-4 flex-shrink-0 mt-0.5" />
               <span>{successMsg}</span>
+            </div>
+          )}
+          {warningMsg && (
+            <div className="flex items-start gap-2 p-3 rounded-xl bg-amber-500/10 border border-amber-500/20 text-amber-700 dark:text-amber-300 text-xs">
+              <Clock className="w-4 h-4 flex-shrink-0 mt-0.5" />
+              <span>{warningMsg}</span>
             </div>
           )}
 
@@ -272,8 +355,13 @@ export function SubmitAssignmentModal({
               </div>
             </div>
           ) : (
-            <div className="p-4 rounded-xl bg-slate-100 dark:bg-slate-800 text-center text-slate-500 text-xs">
-              The submission deadline has closed. Contact your instructor for special consideration.
+            <div className="p-4 rounded-xl bg-slate-100 dark:bg-slate-800 text-center text-slate-600 dark:text-slate-300 text-xs">
+              {assignment.block_reason ||
+                (isDeactivated
+                  ? "This assignment is temporarily unavailable. Contact your evaluator for details."
+                  : isFuture
+                  ? `This assignment opens on ${formatIST(assignment.start_date)}.`
+                  : "The submission deadline has closed. Contact your instructor for special consideration.")}
             </div>
           )}
         </div>

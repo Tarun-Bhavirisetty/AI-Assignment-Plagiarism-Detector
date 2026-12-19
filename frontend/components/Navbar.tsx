@@ -3,30 +3,41 @@
 import Link from "next/link";
 import { Shield, Menu, X, UserCircle, LogOut } from "lucide-react";
 import { useEffect, useState } from "react";
+import { usePathname } from "next/navigation";
 import ThemeToggle from "./ThemeToggle";
 import NotificationBell from "./NotificationBell";
 
 export default function Navbar() {
+  const pathname = usePathname();
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [role, setRole] = useState<string | null>(null);
   const [userName, setUserName] = useState<string | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   useEffect(() => {
-    const token = localStorage.getItem("token");
-    const userRole = localStorage.getItem("role");
-    const userJson = localStorage.getItem("user");
-    if (token) {
-      setIsAuthenticated(true);
-      setRole(userRole);
-      if (userJson) {
-        try {
-          const parsed = JSON.parse(userJson);
-          setUserName(parsed.name || null);
-        } catch (e) {}
+    const syncAuth = () => {
+      const token = localStorage.getItem("token");
+      const userRole = localStorage.getItem("role");
+      const userJson = localStorage.getItem("user");
+      if (token) {
+        setIsAuthenticated(true);
+        setRole(userRole);
+        if (userJson) {
+          try {
+            const parsed = JSON.parse(userJson);
+            setUserName(parsed.name || null);
+          } catch (e) {}
+        }
+      } else {
+        setIsAuthenticated(false);
+        setRole(null);
+        setUserName(null);
       }
-    }
-  }, []);
+    };
+    syncAuth();
+    window.addEventListener("storage", syncAuth);
+    return () => window.removeEventListener("storage", syncAuth);
+  }, [pathname]);
 
   const handleLogout = () => {
     localStorage.removeItem("token");

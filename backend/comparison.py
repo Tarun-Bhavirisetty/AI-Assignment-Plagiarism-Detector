@@ -79,12 +79,53 @@ def compare_texts(
     uploaded_highlighted, matched_highlighted, ai_summary, page_heatmap,
     detection_method, and structured evidence_records.
     """
+    if is_file_exact and (not uploaded_text or not matched_text):
+        return {
+            "uploaded_highlighted": [],
+            "matched_highlighted": [],
+            "breakdown": {
+                "Exact Match": 100.0,
+                "Normalized Content": 100.0,
+                "Lexical Similarity": 100.0,
+                "Semantic Similarity": 100.0,
+                "Sentence Similarity": 100.0,
+                "Paragraph Similarity": 100.0,
+            },
+            "match_statistics": {
+                "Total Pages": len(upload_pages) if upload_pages else 1,
+                "Matched Pages": len(upload_pages) if upload_pages else 1,
+                "Total Sentences": 0,
+                "Matched Sentences": 0,
+                "Total Paragraphs": 0,
+                "Matched Paragraphs": 0,
+            },
+            "ai_summary": {"copied": ["Entire Document (Binary Match)"], "similar": [], "unique": []},
+            "page_heatmap": [{"page": idx + 1, "similarity": 100.0} for idx, _ in enumerate(upload_pages)] if upload_pages else [],
+            "evidence_records": [],
+            "overall_similarity": 100.0,
+            "detection_method": "exact_hash",
+        }
+
     if not uploaded_text or not matched_text:
         return {
             "uploaded_highlighted": [],
             "matched_highlighted": [],
-            "breakdown": {},
-            "match_statistics": {},
+            "breakdown": {
+                "Exact Match": 0.0,
+                "Normalized Content": 0.0,
+                "Lexical Similarity": 0.0,
+                "Semantic Similarity": -1.0,
+                "Sentence Similarity": 0.0,
+                "Paragraph Similarity": 0.0,
+            },
+            "match_statistics": {
+                "Total Pages": len(upload_pages) if upload_pages else 1,
+                "Matched Pages": 0,
+                "Total Sentences": 0,
+                "Matched Sentences": 0,
+                "Total Paragraphs": 0,
+                "Matched Paragraphs": 0,
+            },
             "ai_summary": {"copied": [], "similar": [], "unique": []},
             "page_heatmap": [],
             "evidence_records": [],
@@ -179,10 +220,10 @@ def compare_texts(
         }
 
     # ── Multi-layer comparison ───────────────────────────────────────────────
-    sentence_scores, detection_method = similarity_engine.compute_hybrid_sentence_scores(
-        uploaded_sentences, matched_sentences
+    sentence_scores, lexical_sentence_scores, semantic_sentence_scores, detection_method = (
+        similarity_engine.compute_sentence_matrices(uploaded_sentences, matched_sentences)
     )
-    paragraph_scores, _ = similarity_engine.compute_hybrid_sentence_scores(
+    paragraph_scores, _, _, _ = similarity_engine.compute_sentence_matrices(
         uploaded_paragraphs, matched_paragraphs
     )
 
@@ -293,10 +334,25 @@ def compare_texts(
         else 0.0
     )
 
-    # Lexical / semantic breakdown estimates
+    # Compute real lexical & semantic averages directly from engine matrices
     is_hybrid = detection_method.startswith("hybrid")
-    lexical_sim = sentence_similarity * 0.9 if is_hybrid else sentence_similarity
-    semantic_sim = min(100.0, sentence_similarity * 1.1) if is_hybrid else -1.0
+    if lexical_sentence_scores.size > 0 and uploaded_sentences:
+        lex_total = 0.0
+        for i in range(len(uploaded_sentences)):
+            row = lexical_sentence_scores[i] if lexical_sentence_scores.ndim == 2 else lexical_sentence_scores
+            lex_total += max(0.0, float(row.max()))
+        lexical_sim = (lex_total / len(uploaded_sentences)) * 100.0
+    else:
+        lexical_sim = sentence_similarity
+
+    if is_hybrid and semantic_sentence_scores is not None and semantic_sentence_scores.size > 0 and uploaded_sentences:
+        sem_total = 0.0
+        for i in range(len(uploaded_sentences)):
+            row = semantic_sentence_scores[i] if semantic_sentence_scores.ndim == 2 else semantic_sentence_scores
+            sem_total += max(0.0, min(1.0, float(row.max())))
+        semantic_sim = (sem_total / len(uploaded_sentences)) * 100.0
+    else:
+        semantic_sim = -1.0
 
     # Normalized content similarity (actual 4-gram character overlap)
     normalized_content_sim = _normalized_content_similarity(uploaded_text, matched_text)

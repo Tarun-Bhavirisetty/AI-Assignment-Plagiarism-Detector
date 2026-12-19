@@ -111,7 +111,10 @@ export default function Dashboard() {
   const [selectedAssignSection, setSelectedAssignSection] = useState("");
   const [assignmentMsg, setAssignmentMsg] = useState({ text: "", type: "" });
   const [roleUpdatingId, setRoleUpdatingId] = useState<number | null>(null);
+  const [roleDrafts, setRoleDrafts] = useState<Record<number, string>>({});
   const [selectedRoleFilter, setSelectedRoleFilter] = useState("all");
+  const [reprocessMsg, setReprocessMsg] = useState<{ text: string; type: "success" | "error" } | null>(null);
+  const [reprocessing, setReprocessing] = useState(false);
 
   // Expandable Accordion Panel State
   const [openPanels, setOpenPanels] = useState<Record<string, boolean>>({
@@ -249,8 +252,14 @@ export default function Dashboard() {
         role: newRole,
         department,
       });
+      setRoleDrafts((prev) => {
+        const next = { ...prev };
+        delete next[userId];
+        return next;
+      });
       fetchUsers();
       fetchEvaluators();
+      fetchAuditLogs();
     } catch (err: any) {
       alert(err.response?.data?.detail || "Failed to update role");
     } finally {
@@ -315,15 +324,24 @@ export default function Dashboard() {
   };
 
   const handleReprocess = async () => {
+    setReprocessMsg(null);
+    setReprocessing(true);
     try {
-      setLoading(true);
-      await api.post("/admin/reprocess");
-      await fetchAnalytics();
-      await fetchUploads();
-    } catch (err) {
+      const res = await api.post("/admin/reprocess_uploads");
+      await Promise.all([fetchAnalytics(), fetchUploads(), fetchAuditLogs()]);
+      const d = res.data || {};
+      setReprocessMsg({
+        text: `Reprocessing complete: ${d.processed ?? d.processed_count ?? 0} processed, ${d.reconciled ?? d.reconciled_count ?? 0} reconciled, ${d.skipped ?? d.skipped_count ?? 0} skipped, ${d.failed ?? d.failed_count ?? 0} failed.`,
+        type: (d.failed ?? d.failed_count ?? 0) > 0 ? "error" : "success",
+      });
+    } catch (err: any) {
       console.error(err);
+      setReprocessMsg({
+        text: err.response?.data?.detail || "Failed to reprocess uploads.",
+        type: "error",
+      });
     } finally {
-      setLoading(false);
+      setReprocessing(false);
     }
   };
 
@@ -347,7 +365,8 @@ export default function Dashboard() {
   const roleCounts = useMemo(() => {
     const counts = { student: 0, faculty: 0, evaluator: 0, hod: 0, admin: 0 };
     users.forEach((u) => {
-      const r = (u.role || "").toLowerCase();
+      let r = (u.role || "").toLowerCase();
+      if (r === "user") r = "student";
       if (r in counts) {
         counts[r as keyof typeof counts]++;
       }
@@ -361,7 +380,9 @@ export default function Dashboard() {
       const secUploads = allUploads.filter((u) => u.section_name === sec.name);
       const totalSubs = secUploads.length;
       const highOverlap = secUploads.filter(
-        (u) => (u.similarity_score || 0) >= 80 || u.is_duplicate
+        (u) =>
+          (!u.analysis_status || u.analysis_status === "Completed") &&
+          ((u.similarity_score !== null && u.similarity_score !== undefined && u.similarity_score >= 80) || u.is_duplicate)
       ).length;
       const pendingEval = secUploads.filter(
         (u) => !u.evaluation_status || u.evaluation_status === "Pending Evaluation"
@@ -370,7 +391,7 @@ export default function Dashboard() {
         (u) => u.evaluation_status === "Evaluation Completed"
       ).length;
       const enrolledStudents = users.filter(
-        (u) => u.role === "student" && u.section_name === sec.name
+        (u) => (u.role === "student" || u.role === "user") && u.section_name === sec.name
       ).length;
 
       return {
@@ -399,9 +420,10 @@ export default function Dashboard() {
   const filteredUsers = useMemo(() => {
     return users.filter((u) => {
       // Role filter
+      const normalizedUserRole = (u.role || "").toLowerCase() === "user" ? "student" : (u.role || "").toLowerCase();
       if (
         selectedRoleFilter !== "all" &&
-        (u.role || "").toLowerCase() !== selectedRoleFilter.toLowerCase()
+        normalizedUserRole !== selectedRoleFilter.toLowerCase()
       ) {
         return false;
       }
@@ -504,20 +526,62 @@ export default function Dashboard() {
           </button>
           <button
             onClick={handleReprocess}
-            className="px-3.5 py-2 bg-muted hover:bg-muted/80 text-foreground border border-border text-xs font-semibold rounded-xl transition flex items-center gap-1.5 shadow-sm"
+            disabled={reprocessing}
+            className="px-3.5 py-2 bg-muted hover:bg-muted/80 text-foreground border border-border text-xs font-semibold rounded-xl transition flex items-center gap-1.5 shadow-sm disabled:opacity-50"
           >
-            <RefreshCw className="w-3.5 h-3.5" />
-            <span>Reprocess Uploads</span>
+            <RefreshCw className={`w-3.5 h-3.5 ${reprocessing ? "animate-spin" : ""}`} />
+            <span>{reprocessing ? "Reprocessing..." : "Reprocess Uploads"}</span>
           </button>
         </div>
       </div>
+
+      {reprocessMsg && (
+        <div
+          className={`p-3.5 rounded-xl text-xs font-semibold border flex items-center justify-between gap-2 ${
+            reprocessMsg.type === "success"
+              ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/20"
+              : "bg-rose-500/10 text-rose-600 dark:text-rose-400 border-rose-500/20"
+          }`}
+        >
+          <span>{reprocessMsg.text}</span>
+          <button onClick={() => setReprocessMsg(null)} className="underline text-[11px]">
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {/* Top 3 Stat Cards */}
       <DashboardCards
         total={data.total_uploads}
         dupes={data.duplicate_uploads}
-        fileStats={data.file_types}
+        fileStats={data.file_type_stats || data.file_types || {}}
       />
+
+      {/* Integrity Breakdown Strip */}
+      <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 text-center text-xs">
+        <div className="p-3 rounded-xl bg-card border border-border">
+          <span className="text-[10px] uppercase font-bold text-muted-foreground block">Exact Duplicates</span>
+          <span className="text-lg font-black text-rose-500">{data.exact_duplicates_count ?? 0}</span>
+        </div>
+        <div className="p-3 rounded-xl bg-card border border-border">
+          <span className="text-[10px] uppercase font-bold text-muted-foreground block">High (80–99%)</span>
+          <span className="text-lg font-black text-orange-500">{data.potential_matches_count ?? 0}</span>
+        </div>
+        <div className="p-3 rounded-xl bg-card border border-border">
+          <span className="text-[10px] uppercase font-bold text-muted-foreground block">Moderate (30–79%)</span>
+          <span className="text-lg font-black text-amber-500">{data.moderate_overlap_count ?? 0}</span>
+        </div>
+        <div className="p-3 rounded-xl bg-card border border-border">
+          <span className="text-[10px] uppercase font-bold text-muted-foreground block">Verified Clean</span>
+          <span className="text-lg font-black text-emerald-500">{data.clean_count ?? 0}</span>
+        </div>
+        <div className="p-3 rounded-xl bg-card border border-border col-span-2 sm:col-span-1">
+          <span className="text-[10px] uppercase font-bold text-muted-foreground block">Pending / Failed</span>
+          <span className="text-lg font-black text-muted-foreground">
+            {(data.pending_analysis_count ?? 0) + (data.analysis_failed_count ?? 0)}
+          </span>
+        </div>
+      </div>
 
       {/* ========================================================================= */}
       {/* PANEL 1: USER & ROLE ACCESS MANAGEMENT (FIVE ROLES) */}
@@ -798,8 +862,8 @@ export default function Dashboard() {
                         </td>
                         <td className="py-3 px-3">
                           <select
-                            defaultValue={u.role}
-                            id={`role-select-${u.id}`}
+                            value={roleDrafts[u.id] ?? ((u.role || "").toLowerCase() === "user" ? "student" : (u.role || "student").toLowerCase())}
+                            onChange={(e) => setRoleDrafts((prev) => ({ ...prev, [u.id]: e.target.value }))}
                             className="px-2.5 py-1.5 bg-card border border-border rounded-xl text-xs text-foreground focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none transition capitalize"
                           >
                             <option value="student">Student</option>
@@ -813,15 +877,12 @@ export default function Dashboard() {
                           <div className="flex items-center justify-end gap-1.5">
                             <button
                               onClick={() => {
-                                const sel = document.getElementById(
-                                  `role-select-${u.id}`
-                                ) as HTMLSelectElement;
-                                if (sel)
-                                  handleUpdateUserRole(
-                                    u.id,
-                                    sel.value,
-                                    u.department || "Computer Science"
-                                  );
+                                const nextRole = roleDrafts[u.id] ?? ((u.role || "").toLowerCase() === "user" ? "student" : (u.role || "student").toLowerCase());
+                                handleUpdateUserRole(
+                                  u.id,
+                                  nextRole,
+                                  u.department || "Computer Science"
+                                );
                               }}
                               disabled={roleUpdatingId === u.id}
                               className="px-2.5 py-1.5 bg-primary/10 hover:bg-primary/20 text-primary text-xs font-bold rounded-xl border border-primary/20 transition shadow-sm disabled:opacity-50"
@@ -1098,7 +1159,13 @@ export default function Dashboard() {
                 </thead>
                 <tbody className="divide-y divide-border">
                   {filteredUploads.map((upload) => {
-                    const sim = upload.similarity_score || 0;
+                    const simUnavailable =
+                      upload.analysis_status === "Analysis Failed" ||
+                      upload.analysis_status === "Pending Analysis" ||
+                      upload.analysis_status === "Processing" ||
+                      upload.similarity_score === null ||
+                      upload.similarity_score === undefined;
+                    const sim = Number(upload.similarity_score ?? 0);
                     return (
                       <tr
                         key={upload.id}
@@ -1162,17 +1229,31 @@ export default function Dashboard() {
                           {upload.upload_time || "N/A"}
                         </td>
                         <td className="px-5 py-3.5 text-center">
-                          <span
-                            className={`px-2 py-0.5 rounded-full text-[11px] font-bold border ${
-                              sim >= 80
-                                ? "bg-rose-500/10 text-rose-600 dark:text-rose-400 border-rose-500/20"
-                                : sim > 30
-                                ? "bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20"
-                                : "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20"
-                            }`}
-                          >
-                            {sim.toFixed(1)}% ({upload.similarity_status || "Clean"})
-                          </span>
+                          {simUnavailable ? (
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[11px] font-bold border ${
+                                upload.analysis_status === "Analysis Failed"
+                                  ? "bg-rose-500/10 text-rose-600 dark:text-rose-400 border-rose-500/20"
+                                  : "bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20"
+                              }`}
+                            >
+                              {upload.analysis_status && upload.analysis_status !== "Completed"
+                                ? upload.analysis_status
+                                : "Unavailable"}
+                            </span>
+                          ) : (
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[11px] font-bold border ${
+                                sim >= 80
+                                  ? "bg-rose-500/10 text-rose-600 dark:text-rose-400 border-rose-500/20"
+                                  : sim >= 30
+                                  ? "bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20"
+                                  : "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20"
+                              }`}
+                            >
+                              {sim.toFixed(1)}% ({upload.similarity_status || "Clean"})
+                            </span>
+                          )}
                         </td>
                         <td className="px-5 py-3.5 text-center">
                           <span
@@ -1365,8 +1446,12 @@ export default function Dashboard() {
             ) : (
               <div className="py-12 text-center text-muted-foreground space-y-1">
                 <CheckCircle className="w-8 h-8 mx-auto text-emerald-500/40 mb-2" />
-                <p className="text-sm font-semibold text-foreground">No duplicate submissions detected globally</p>
-                <p className="text-xs">All uploaded assignments currently reflect clean integrity scores.</p>
+                <p className="text-sm font-semibold text-foreground">No high-similarity duplicate submissions detected</p>
+                <p className="text-xs">
+                  {(data.pending_analysis_count ?? 0) + (data.analysis_failed_count ?? 0) > 0
+                    ? `${(data.pending_analysis_count ?? 0) + (data.analysis_failed_count ?? 0)} submission(s) have pending or failed analysis and are not yet verified clean.`
+                    : "All completed submissions currently reflect low similarity scores."}
+                </p>
               </div>
             )}
           </div>
@@ -1593,11 +1678,19 @@ export default function Dashboard() {
 
         {openPanels.analytics && (
           <div className="pt-2 animate-in fade-in-50 duration-150">
-            <div className="max-w-2xl">
-              <h3 className="text-sm font-bold text-foreground mb-4">
-                Plagiarism Severity Distribution
-              </h3>
-              <Charts stats={data.duplicate_trends || {}} />
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              <div>
+                <h3 className="text-sm font-bold text-foreground mb-4">
+                  Plagiarism Severity Distribution
+                </h3>
+                <Charts stats={data.severity_distribution || {}} />
+              </div>
+              <div>
+                <h3 className="text-sm font-bold text-foreground mb-4">
+                  Flagged Upload Trends (By Date, IST)
+                </h3>
+                <Charts stats={data.duplicate_trends || {}} />
+              </div>
             </div>
           </div>
         )}
@@ -1657,19 +1750,31 @@ export default function Dashboard() {
                 <tbody className="divide-y divide-border">
                   {auditLogs.map((log) => {
                     const actionColors: Record<string, string> = {
-                      SUBMISSION_DELETED:
+                      DELETE_SUBMISSION:
                         "bg-rose-500/10 text-rose-600 dark:text-rose-400 border-rose-500/20",
-                      BULK_SUBMISSIONS_DELETED:
+                      BULK_DELETE_SUBMISSIONS:
                         "bg-rose-500/10 text-rose-600 dark:text-rose-400 border-rose-500/20",
-                      ALL_SUBMISSIONS_PURGED:
+                      DELETE_ALL_SUBMISSIONS:
                         "bg-destructive text-destructive-foreground",
-                      USER_DELETED:
+                      DELETE_USER:
                         "bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20",
-                      BULK_USERS_DELETED:
+                      BULK_DELETE_USERS:
                         "bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20",
-                      ALL_USERS_PURGED:
+                      DELETE_ALL_USERS:
                         "bg-destructive text-destructive-foreground",
-                      ROLE_UPDATED: "bg-primary/10 text-primary border-primary/20",
+                      ROLE_CHANGE: "bg-primary/10 text-primary border-primary/20",
+                      ASSIGNMENT_ACTIVATED:
+                        "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20",
+                      ASSIGNMENT_DEACTIVATED:
+                        "bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20",
+                      ASSIGNMENT_STATUS_UPDATED:
+                        "bg-blue-500/10 text-blue-600 dark:text-blue-400 border-blue-500/20",
+                      ASSIGNMENT_SECTION_ACTIVATED:
+                        "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20",
+                      ASSIGNMENT_SECTION_DEACTIVATED:
+                        "bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20",
+                      REPROCESS_UPLOADS:
+                        "bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border-indigo-500/20",
                     };
                     return (
                       <tr key={log.id} className="hover:bg-muted/30 transition-colors">
@@ -1732,7 +1837,15 @@ export default function Dashboard() {
       {selectedUploadId && (
         <DuplicateCompareModal
           uploadId={selectedUploadId}
-          onClose={() => setSelectedUploadId(null)}
+          onClose={() => {
+            setSelectedUploadId(null);
+            fetchUploads();
+            fetchAnalytics();
+          }}
+          onUpdated={() => {
+            fetchUploads();
+            fetchAnalytics();
+          }}
         />
       )}
 

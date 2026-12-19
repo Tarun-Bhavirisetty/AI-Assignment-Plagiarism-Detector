@@ -3,19 +3,26 @@ from dotenv import load_dotenv
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker, declarative_base
 
-load_dotenv()
+BACKEND_DIR = os.path.dirname(os.path.abspath(__file__))
+ROOT_DIR = os.path.dirname(BACKEND_DIR)
+
+# Load backend/.env first, then project root .env (without overriding already-set vars)
+load_dotenv(os.path.join(BACKEND_DIR, ".env"))
+load_dotenv(os.path.join(ROOT_DIR, ".env"))
 
 DATABASE_URL = os.getenv("DATABASE_URL")
-if DATABASE_URL and DATABASE_URL.startswith("sqlite:///./"):
-    backend_dir = os.path.dirname(os.path.abspath(__file__))
+if not DATABASE_URL:
+    default_db = os.path.join(BACKEND_DIR, "metaguard.db")
+    DATABASE_URL = f"sqlite:///{default_db}"
+elif DATABASE_URL.startswith("sqlite:///./"):
     relative_part = DATABASE_URL[len("sqlite:///./"):]
-    candidate = os.path.join(backend_dir, relative_part)
-    if os.path.exists(candidate):
-        DATABASE_URL = f"sqlite:///{candidate}"
+    candidate = os.path.join(BACKEND_DIR, relative_part)
+    DATABASE_URL = f"sqlite:///{candidate}"
 
+connect_args = {"check_same_thread": False} if DATABASE_URL.startswith("sqlite") else {}
 engine = create_engine(
     DATABASE_URL,
-    connect_args={"check_same_thread": False}
+    connect_args=connect_args
 )
 
 SessionLocal = sessionmaker(

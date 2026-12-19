@@ -1,5 +1,4 @@
 from .embedding_engine import embedding_engine
-from sentence_transformers import util
 import numpy as np
 
 class SemanticEngine:
@@ -17,15 +16,19 @@ class SemanticEngine:
         """
         if not source_sentences or not target_sentences:
             return np.array([])
-            
+
         source_embeddings = embedding_engine.generate_embeddings_batch(source_sentences)
         target_embeddings = embedding_engine.generate_embeddings_batch(target_sentences)
-        
+
         if source_embeddings is None or target_embeddings is None:
             return None
-            
-        # Compute Transformer cosine similarities
-        cosine_scores = util.cos_sim(source_embeddings, target_embeddings).cpu().numpy()
-        return cosine_scores
+
+        try:
+            from sentence_transformers import util
+            # Compute Transformer cosine similarities
+            cosine_scores = util.cos_sim(source_embeddings, target_embeddings).cpu().numpy()
+            return cosine_scores
+        except Exception:
+            return None
 
 semantic_engine = SemanticEngine()

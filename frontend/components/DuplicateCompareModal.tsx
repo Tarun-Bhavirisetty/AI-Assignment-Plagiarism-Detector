@@ -30,134 +30,215 @@ import {
 import api from '@/lib/api';
 import OnlineSourcePanel from '@/components/OnlineSourcePanel';
 import MetricDetailDrawer, { MetricType } from '@/components/MetricDetailDrawer';
+import DocumentPaneViewer from '@/components/DocumentPaneViewer';
 
 interface DuplicateCompareModalProps {
   uploadId: number;
   onClose: () => void;
+  onUpdated?: () => void;
+  initialView?: 'analytics' | 'split';
 }
 
-export default function DuplicateCompareModal({ uploadId, onClose }: DuplicateCompareModalProps) {
+export default function DuplicateCompareModal({
+  uploadId,
+  onClose,
+  onUpdated,
+  initialView = 'analytics',
+}: DuplicateCompareModalProps) {
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(true);
-  const [uploadedPdfUrl, setUploadedPdfUrl] = useState<string | null>(null);
-  const [matchedPdfUrl, setMatchedPdfUrl] = useState<string | null>(null);
-  const [pdfUploadId, setPdfUploadId] = useState<number | null>(null);
+  const [compareError, setCompareError] = useState<string | null>(null);
 
   // View state: 'analytics' (14 Metric Cards) | 'split' (Split Document Viewer)
-  const [activeView, setActiveView] = useState<'analytics' | 'split'>('analytics');
+  const [activeView, setActiveView] = useState<'analytics' | 'split'>(initialView);
   // Selected metric for the slide-in drawer
   const [selectedMetric, setSelectedMetric] = useState<MetricType | null>(null);
   // Current evidence record index for split viewer navigation
   const [currentEvidenceIdx, setCurrentEvidenceIdx] = useState<number>(0);
+  // Explicit sentence-jump nonce (never couples panes during normal scrolling/paging)
+  const [evidenceJumpNonce, setEvidenceJumpNonce] = useState<number>(0);
+  // Optional synchronized scrolling (OFF by default — panes operate independently!)
+  const [syncScroll, setSyncScroll] = useState<boolean>(false);
+  const leftScrollRef = React.useRef<HTMLDivElement>(null);
+  const rightScrollRef = React.useRef<HTMLDivElement>(null);
+  const scrollSyncLock = React.useRef<'left' | 'right' | null>(null);
 
   // Evaluation workflow state
   const [userRole, setUserRole] = useState<string | null>(null);
+  const [evalCanEvaluate, setEvalCanEvaluate] = useState<boolean>(false);
   const [evalMarks, setEvalMarks] = useState<string>('');
-  const [evalStatus, setEvalStatus] = useState<string>('Evaluation Completed');
+  const [evalMaxMarks, setEvalMaxMarks] = useState<number>(100);
+  const [evalStatus, setEvalStatus] = useState<string>('Pending Evaluation');
   const [evalDecision, setEvalDecision] = useState<string>('Cleared');
   const [evalComments, setEvalComments] = useState<string>('');
   const [evalSaving, setEvalSaving] = useState(false);
   const [evalSaved, setEvalSaved] = useState(false);
+  const [evalError, setEvalError] = useState<string | null>(null);
 
   useEffect(() => {
+    let cancelled = false;
     setData(null);
+    setCompareError(null);
     setLoading(true);
-    setUploadedPdfUrl(null);
-    setMatchedPdfUrl(null);
-    setPdfUploadId(null);
     setSelectedMetric(null);
     setCurrentEvidenceIdx(0);
+    setEvidenceJumpNonce(0);
+    setEvalError(null);
+    setEvalCanEvaluate(false);
     setUserRole(localStorage.getItem('role'));
 
     const fetchComparison = async () => {
       try {
         const res = await api.get(`/compare/${uploadId}`);
+        if (cancelled) return;
         setData(res.data);
-      } catch (err) {
+        if (res.data?.uploaded_document?.max_marks) {
+          setEvalMaxMarks(Number(res.data.uploaded_document.max_marks));
+        }
+        if (typeof res.data?.uploaded_document?.can_evaluate === 'boolean') {
+          setEvalCanEvaluate(res.data.uploaded_document.can_evaluate);
+        }
+      } catch (err: any) {
+        if (cancelled) return;
         console.error("Comparison load error:", err);
+        setCompareError(
+          err.response?.data?.detail ||
+            (err.response?.status === 403
+              ? "Access denied: you are not authorized to compare this submission."
+              : err.response?.status === 404
+              ? "Submission not found or has been deleted."
+              : "Failed to load comparison data.")
+        );
       } finally {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       }
     };
 
     const fetchEvaluation = async () => {
       try {
         const res = await api.get(`/evaluations/${uploadId}`);
+        if (cancelled) return;
         if (res.data) {
           if (res.data.marks !== null && res.data.marks !== undefined) setEvalMarks(String(res.data.marks));
+          if (res.data.max_marks !== null && res.data.max_marks !== undefined) setEvalMaxMarks(Number(res.data.max_marks));
           if (res.data.status) setEvalStatus(res.data.status);
           if (res.data.decision) setEvalDecision(res.data.decision);
           if (res.data.comments) setEvalComments(res.data.comments);
+          if (typeof res.data.can_evaluate === 'boolean') setEvalCanEvaluate(res.data.can_evaluate);
         }
       } catch (e) {
-        console.error("Evaluation fetch error:", e);
+        if (!cancelled) console.error("Evaluation fetch error:", e);
       }
     };
 
     fetchComparison();
     fetchEvaluation();
+    return () => {
+      cancelled = true;
+    };
   }, [uploadId]);
 
   const handleSaveEvaluation = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!evalCanEvaluate) {
+      setEvalError("Access denied: only the assignment creator/owner or an Administrator can evaluate this submission.");
+      return;
+    }
     setEvalSaving(true);
     setEvalSaved(false);
+    setEvalError(null);
     try {
-      await api.post(`/evaluations/${uploadId}`, {
-        marks: evalMarks ? parseFloat(evalMarks) : null,
-        max_marks: 100.0,
+      const parsedMarks = evalMarks.trim() !== '' ? parseFloat(evalMarks) : null;
+      if (parsedMarks !== null && (Number.isNaN(parsedMarks) || parsedMarks < 0 || parsedMarks > evalMaxMarks)) {
+        setEvalError(`Marks must be between 0 and ${evalMaxMarks}.`);
+        setEvalSaving(false);
+        return;
+      }
+      const payload: Record<string, any> = {
+        max_marks: evalMaxMarks || 100.0,
         status: evalStatus,
         decision: evalDecision,
         comments: evalComments,
-      });
+        marks: parsedMarks,
+      };
+      await api.post(`/evaluations/${uploadId}`, payload);
       setEvalSaved(true);
+      if (onUpdated) onUpdated();
       setTimeout(() => setEvalSaved(false), 2500);
     } catch (err: any) {
-      alert(err.response?.data?.detail || "Failed to save evaluation.");
+      setEvalError(err.response?.data?.detail || "Failed to save evaluation.");
     } finally {
       setEvalSaving(false);
     }
   };
 
-  useEffect(() => {
-    if (!data) return;
-    if (pdfUploadId === uploadId) return;
-
-    const isPdf =
-      data?.uploaded_document?.file_name?.toLowerCase().endsWith('.pdf') ||
-      data?.uploaded_file?.toLowerCase().endsWith('.pdf');
-
-    if (isPdf) {
-      api.get(`/admin/download/highlighted/${uploadId}?type=uploaded`, { responseType: 'blob' })
-        .then(res => setUploadedPdfUrl(URL.createObjectURL(new Blob([res.data], { type: 'application/pdf' }))))
-        .catch(err => console.error("Failed PDF Load", err));
-
-      if (data.reference_upload_id && data.reference_document?.file_name) {
-        api.get(`/admin/download/highlighted/${uploadId}?type=matched`, { responseType: 'blob' })
-          .then(res => setMatchedPdfUrl(URL.createObjectURL(new Blob([res.data], { type: 'application/pdf' }))))
-          .catch(err => console.error("Failed Matched PDF Load", err));
-      } else {
-        setMatchedPdfUrl("missing");
-      }
-      setPdfUploadId(uploadId);
-    }
-  }, [data, uploadId, pdfUploadId]);
+  const handlePaneScroll = (source: 'left' | 'right') => {
+    if (!syncScroll) return;
+    if (scrollSyncLock.current && scrollSyncLock.current !== source) return;
+    const fromEl = source === 'left' ? leftScrollRef.current : rightScrollRef.current;
+    const toEl = source === 'left' ? rightScrollRef.current : leftScrollRef.current;
+    if (!fromEl || !toEl) return;
+    const fromMax = fromEl.scrollHeight - fromEl.clientHeight;
+    const toMax = toEl.scrollHeight - toEl.clientHeight;
+    if (fromMax <= 0 || toMax <= 0) return;
+    scrollSyncLock.current = source;
+    toEl.scrollTop = (fromEl.scrollTop / fromMax) * toMax;
+    requestAnimationFrame(() => {
+      scrollSyncLock.current = null;
+    });
+  };
 
   // Derived metrics for the 14 cards
   const metricsData = useMemo(() => {
     if (!data) return null;
 
-    const overall = data.overall_similarity !== null && data.overall_similarity !== undefined
-      ? Number(data.overall_similarity)
-      : null;
+    const analysisStatus: string = data.analysis_status || "Completed";
+    const isUnavailable =
+      analysisStatus === "Analysis Failed" ||
+      analysisStatus === "Pending Analysis" ||
+      analysisStatus === "Processing";
+
+    const overall =
+      !isUnavailable &&
+      data.overall_similarity !== null &&
+      data.overall_similarity !== undefined &&
+      Number(data.overall_similarity) >= 0
+        ? Number(data.overall_similarity)
+        : null;
 
     const breakdown = data.breakdown || {};
-    const exactMatch = breakdown["Exact Match"] ?? (data.detection_method === 'exact_hash' ? 100 : 0);
-    const normalized = breakdown["Normalized Content"] ?? (data.detection_method === 'exact_content' ? 100 : 0);
-    const lexical = breakdown["Lexical Similarity"] ?? 0;
-    const semantic = breakdown["Semantic Similarity"] ?? 0;
-    const sentence = breakdown["Sentence Similarity"] ?? 0;
-    const paragraph = breakdown["Paragraph Similarity"] ?? 0;
+    const exactMatch =
+      isUnavailable
+        ? null
+        : breakdown["Exact Match"] !== undefined
+        ? Number(breakdown["Exact Match"])
+        : data.detection_method === 'exact_hash'
+        ? 100
+        : 0;
+    const normalized =
+      isUnavailable
+        ? null
+        : breakdown["Normalized Content"] !== undefined
+        ? Number(breakdown["Normalized Content"])
+        : data.detection_method === 'exact_content'
+        ? 100
+        : 0;
+    const lexical =
+      isUnavailable || breakdown["Lexical Similarity"] === undefined
+        ? null
+        : Number(breakdown["Lexical Similarity"]);
+    const semantic =
+      isUnavailable || breakdown["Semantic Similarity"] === undefined
+        ? null
+        : Number(breakdown["Semantic Similarity"]);
+    const sentence =
+      isUnavailable || breakdown["Sentence Similarity"] === undefined
+        ? null
+        : Number(breakdown["Sentence Similarity"]);
+    const paragraph =
+      isUnavailable || breakdown["Paragraph Similarity"] === undefined
+        ? null
+        : Number(breakdown["Paragraph Similarity"]);
 
     // Page heatmap average
     const heatmap = data.page_heatmap || [];
@@ -179,6 +260,8 @@ export default function DuplicateCompareModal({ uploadId, onClose }: DuplicateCo
     const isImageFile = /\.(png|jpe?g|webp|bmp|gif)$/i.test(fileName);
 
     return {
+      analysisStatus,
+      isUnavailable,
       overall,
       exactMatch,
       normalized,
@@ -198,8 +281,27 @@ export default function DuplicateCompareModal({ uploadId, onClose }: DuplicateCo
     };
   }, [data]);
 
+  const fmtPct = (v: number | null | undefined) =>
+    v === null || v === undefined || v < 0 ? "N/A" : `${v.toFixed(0)}%`;
+
   // Helper function to get badge/border color based on score
-  const getSeverityStyle = (score: number | null, isInverse = false) => {
+  const getSeverityStyle = (score: number | null, analysisStatus?: string) => {
+    if (analysisStatus === "Analysis Failed") {
+      return {
+        badge: "bg-rose-500/10 text-rose-600 dark:text-rose-400 border-rose-500/20",
+        bar: "bg-rose-500/30",
+        text: "text-rose-600 dark:text-rose-400",
+        label: "Analysis Failed",
+      };
+    }
+    if (analysisStatus === "Pending Analysis" || analysisStatus === "Processing") {
+      return {
+        badge: "bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20",
+        bar: "bg-amber-500/30",
+        text: "text-amber-600 dark:text-amber-400",
+        label: analysisStatus,
+      };
+    }
     if (score === null || score === undefined || score < 0) {
       return {
         badge: "bg-muted text-muted-foreground border-border",
@@ -208,27 +310,27 @@ export default function DuplicateCompareModal({ uploadId, onClose }: DuplicateCo
         label: "Unavailable",
       };
     }
-    if (score >= 90) {
+    if (score >= 99.9) {
       return {
         badge: "bg-red-500/10 text-red-600 dark:text-red-400 border-red-500/20",
         bar: "bg-red-500",
         text: "text-red-600 dark:text-red-400",
-        label: "Critical Match",
+        label: "Exact Duplicate",
       };
     }
-    if (score >= 60) {
+    if (score >= 80) {
       return {
-        badge: "bg-yellow-500/10 text-yellow-600 dark:text-yellow-400 border-yellow-500/20",
-        bar: "bg-yellow-500",
-        text: "text-yellow-600 dark:text-yellow-400",
+        badge: "bg-red-500/10 text-red-600 dark:text-red-400 border-red-500/20",
+        bar: "bg-red-500",
+        text: "text-red-600 dark:text-red-400",
         label: "High Overlap",
       };
     }
-    if (score >= 25) {
+    if (score >= 30) {
       return {
-        badge: "bg-orange-500/10 text-orange-600 dark:text-orange-400 border-orange-500/20",
-        bar: "bg-orange-500",
-        text: "text-orange-600 dark:text-orange-400",
+        badge: "bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20",
+        bar: "bg-amber-500",
+        text: "text-amber-600 dark:text-amber-400",
         label: "Moderate Overlap",
       };
     }
@@ -263,7 +365,8 @@ export default function DuplicateCompareModal({ uploadId, onClose }: DuplicateCo
               </h2>
               <p className="text-xs text-muted-foreground truncate max-w-md">
                 {data?.uploaded_document?.file_name || data?.uploaded_file || `Upload #${uploadId}`}
-                {data?.uploaded_document?.student_name && ` · ${data.uploaded_document.student_name}`}
+                {(data?.uploaded_document?.uploaded_by_name || data?.uploaded_document?.student_name) &&
+                  ` · ${data.uploaded_document.uploaded_by_name || data.uploaded_document.student_name}`}
               </p>
             </div>
           </div>
@@ -313,8 +416,9 @@ export default function DuplicateCompareModal({ uploadId, onClose }: DuplicateCo
               <p className="text-sm text-muted-foreground">Loading comprehensive analysis & evidence...</p>
             </div>
           ) : !data ? (
-            <div className="flex-1 flex items-center justify-center text-destructive">
-              Failed to load comparison data.
+            <div className="flex-1 flex flex-col items-center justify-center text-destructive p-6 text-center gap-2">
+              <AlertTriangle className="w-8 h-8" />
+              <p className="text-sm font-bold">{compareError || "Failed to load comparison data."}</p>
             </div>
           ) : (
             <>
@@ -329,13 +433,12 @@ export default function DuplicateCompareModal({ uploadId, onClose }: DuplicateCo
                       <div className="relative flex items-center justify-center w-24 h-24 rounded-2xl bg-card border border-border shadow-inner p-3 shrink-0">
                         <div className="text-center">
                           <span className={`text-3xl font-black block leading-none ${
-                            metricsData?.overall === null ? 'text-muted-foreground' :
-                            metricsData!.overall >= 90 ? 'text-red-500' :
-                            metricsData!.overall >= 60 ? 'text-yellow-500' :
-                            metricsData!.overall >= 25 ? 'text-orange-500' :
+                            metricsData?.overall === null || metricsData?.isUnavailable ? 'text-muted-foreground' :
+                            metricsData!.overall >= 80 ? 'text-red-500' :
+                            metricsData!.overall >= 30 ? 'text-amber-500' :
                             'text-emerald-500'
                           }`}>
-                            {metricsData?.overall !== null && metricsData?.overall !== undefined
+                            {metricsData?.overall !== null && metricsData?.overall !== undefined && !metricsData?.isUnavailable
                               ? `${metricsData.overall.toFixed(0)}%`
                               : 'N/A'}
                           </span>
@@ -351,11 +454,11 @@ export default function DuplicateCompareModal({ uploadId, onClose }: DuplicateCo
                             {data.uploaded_document?.assignment_title || "Assignment Submission"}
                           </h3>
                           <span className={`px-2 py-0.5 rounded-full text-xs font-semibold border ${
-                            getSeverityStyle(metricsData?.overall ?? null).badge
+                            getSeverityStyle(metricsData?.overall ?? null, metricsData?.analysisStatus).badge
                           }`}>
-                            {getSeverityStyle(metricsData?.overall ?? null).label}
+                            {getSeverityStyle(metricsData?.overall ?? null, metricsData?.analysisStatus).label}
                           </span>
-                          {data.detection_method && (
+                          {data.detection_method && !metricsData?.isUnavailable && (
                             <span className="px-2 py-0.5 rounded-full text-xs font-medium bg-muted text-muted-foreground border border-border">
                               {data.detection_method === 'exact_hash' ? 'Binary Hash Match' :
                                data.detection_method === 'exact_content' ? 'Normalized Content Match' :
@@ -369,7 +472,7 @@ export default function DuplicateCompareModal({ uploadId, onClose }: DuplicateCo
 
                         <div className="text-xs text-muted-foreground flex items-center gap-4 flex-wrap">
                           <span>
-                            <strong>Uploaded by:</strong> {data.uploaded_document?.student_name || "Student"}
+                            <strong>Uploaded by:</strong> {data.uploaded_document?.uploaded_by_name || data.uploaded_document?.student_name || "Student"}
                           </span>
                           <span>•</span>
                           <span>
@@ -385,13 +488,17 @@ export default function DuplicateCompareModal({ uploadId, onClose }: DuplicateCo
                         </div>
 
                         <p className="text-xs text-muted-foreground/90 max-w-2xl leading-relaxed">
-                          {data.detection_method === 'exact_hash'
+                          {metricsData?.analysisStatus === 'Analysis Failed'
+                            ? 'Automated plagiarism analysis failed for this submission. Please reprocess from the Admin Dashboard before treating this result as clean.'
+                            : metricsData?.isUnavailable
+                            ? `Plagiarism analysis is currently ${metricsData.analysisStatus}. Results are not yet available.`
+                            : data.detection_method === 'exact_hash'
                             ? 'Critical duplicate: Binary-identical document hash matches an existing submission in the database.'
                             : data.detection_method === 'exact_content'
                             ? 'Critical match: Normalized content is 100% identical after formatting and whitespace normalization.'
                             : metricsData?.overall !== null && metricsData!.overall >= 80
                             ? 'Significant structural overlap and contextual semantic similarity identified across sentences and paragraphs.'
-                            : metricsData?.overall !== null && metricsData!.overall >= 40
+                            : metricsData?.overall !== null && metricsData!.overall >= 30
                             ? 'Moderate similarity detected. Portions of this submission share substantial lexical or semantic alignment.'
                             : 'Clean submission: No significant similarity detected across internal submissions.'}
                         </p>
@@ -432,7 +539,7 @@ export default function DuplicateCompareModal({ uploadId, onClose }: DuplicateCo
                       <MetricCard
                         title="1. Overall Similarity"
                         subtitle="Composite weighted score across all engines"
-                        value={metricsData?.overall !== null ? `${metricsData!.overall.toFixed(0)}%` : "N/A"}
+                        value={fmtPct(metricsData?.overall)}
                         score={metricsData?.overall ?? null}
                         icon={<Shield className="w-5 h-5 text-indigo-500" />}
                         onClick={() => setSelectedMetric('overall')}
@@ -442,8 +549,8 @@ export default function DuplicateCompareModal({ uploadId, onClose }: DuplicateCo
                       <MetricCard
                         title="2. Exact Match"
                         subtitle="Binary SHA-256 hash identical check"
-                        value={`${metricsData?.exactMatch.toFixed(0)}%`}
-                        score={metricsData?.exactMatch ?? 0}
+                        value={fmtPct(metricsData?.exactMatch)}
+                        score={metricsData?.exactMatch ?? null}
                         icon={<Hash className="w-5 h-5 text-red-500" />}
                         onClick={() => setSelectedMetric('exact_match')}
                       />
@@ -452,8 +559,8 @@ export default function DuplicateCompareModal({ uploadId, onClose }: DuplicateCo
                       <MetricCard
                         title="3. Normalized Content"
                         subtitle="Stripped case, whitespace & punctuation"
-                        value={`${metricsData?.normalized.toFixed(0)}%`}
-                        score={metricsData?.normalized ?? 0}
+                        value={fmtPct(metricsData?.normalized)}
+                        score={metricsData?.normalized ?? null}
                         icon={<Binary className="w-5 h-5 text-amber-500" />}
                         onClick={() => setSelectedMetric('normalized_text')}
                       />
@@ -462,8 +569,8 @@ export default function DuplicateCompareModal({ uploadId, onClose }: DuplicateCo
                       <MetricCard
                         title="4. Lexical Similarity"
                         subtitle="TF-IDF n-gram token overlap"
-                        value={`${metricsData?.lexical.toFixed(0)}%`}
-                        score={metricsData?.lexical ?? 0}
+                        value={fmtPct(metricsData?.lexical)}
+                        score={metricsData?.lexical ?? null}
                         icon={<Layers className="w-5 h-5 text-blue-500" />}
                         onClick={() => setSelectedMetric('lexical')}
                       />
@@ -472,8 +579,8 @@ export default function DuplicateCompareModal({ uploadId, onClose }: DuplicateCo
                       <MetricCard
                         title="5. Semantic Similarity"
                         subtitle="Transformer embedding contextual match"
-                        value={`${metricsData?.semantic.toFixed(0)}%`}
-                        score={metricsData?.semantic ?? 0}
+                        value={fmtPct(metricsData?.semantic)}
+                        score={metricsData?.semantic ?? null}
                         icon={<Sparkles className="w-5 h-5 text-purple-500" />}
                         onClick={() => setSelectedMetric('semantic')}
                       />
@@ -482,8 +589,8 @@ export default function DuplicateCompareModal({ uploadId, onClose }: DuplicateCo
                       <MetricCard
                         title="6. Sentence Similarity"
                         subtitle="Cross-sentence alignment & match ratio"
-                        value={`${metricsData?.sentence.toFixed(0)}%`}
-                        score={metricsData?.sentence ?? 0}
+                        value={fmtPct(metricsData?.sentence)}
+                        score={metricsData?.sentence ?? null}
                         icon={<Split className="w-5 h-5 text-pink-500" />}
                         onClick={() => setSelectedMetric('sentence')}
                       />
@@ -492,8 +599,8 @@ export default function DuplicateCompareModal({ uploadId, onClose }: DuplicateCo
                       <MetricCard
                         title="7. Paragraph Similarity"
                         subtitle="Structural block & paragraph alignment"
-                        value={`${metricsData?.paragraph.toFixed(0)}%`}
-                        score={metricsData?.paragraph ?? 0}
+                        value={fmtPct(metricsData?.paragraph)}
+                        score={metricsData?.paragraph ?? null}
                         icon={<BookOpen className="w-5 h-5 text-cyan-500" />}
                         onClick={() => setSelectedMetric('paragraph')}
                       />
@@ -611,13 +718,17 @@ export default function DuplicateCompareModal({ uploadId, onClose }: DuplicateCo
 
                       <div className="text-xs text-foreground/90 space-y-3 leading-relaxed">
                         <p className="p-3.5 rounded-xl bg-muted/40 border border-border">
-                          {data.detection_method === 'exact_hash'
+                          {metricsData?.analysisStatus === 'Analysis Failed'
+                            ? 'Automated analysis failed for this submission. Score is unavailable — do not interpret this as clean. Use Reprocess Uploads to retry.'
+                            : metricsData?.isUnavailable
+                            ? `Analysis status is ${metricsData.analysisStatus}. Results are pending.`
+                            : data.detection_method === 'exact_hash'
                             ? 'Binary-identical file copy detected. Both submissions share the exact same cryptographic hash.'
                             : data.detection_method === 'exact_content'
                             ? 'Normalized text is 100% identical. The documents share identical prose, potentially exported with different formatting.'
                             : metricsData?.overall !== null && metricsData!.overall >= 80
                             ? `High similarity detected (${metricsData!.overall.toFixed(0)}%). The submission shares substantial textual, sentence, and structural overlaps with the reference document.`
-                            : metricsData?.overall !== null && metricsData!.overall >= 50
+                            : metricsData?.overall !== null && metricsData!.overall >= 30
                             ? `Moderate similarity detected (${metricsData!.overall.toFixed(0)}%). Multiple shared phrases and paraphrased sections were identified.`
                             : `Low similarity detected (${metricsData?.overall !== null ? metricsData!.overall.toFixed(0) : '0'}%). The documents appear largely independent.`}
                         </p>
@@ -655,17 +766,24 @@ export default function DuplicateCompareModal({ uploadId, onClose }: DuplicateCo
                           )}
                         </div>
 
-                        {isAcademicStaff ? (
+                        {evalCanEvaluate ? (
                           <form onSubmit={handleSaveEvaluation} className="space-y-3.5 text-xs">
+                            {evalError && (
+                              <div className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-600 dark:text-rose-400 text-xs">
+                                {evalError}
+                              </div>
+                            )}
                             <div>
-                              <label className="text-muted-foreground block mb-1 font-medium">Marks Awarded (out of 100)</label>
+                              <label className="text-muted-foreground block mb-1 font-medium">
+                                Marks Awarded (out of {evalMaxMarks})
+                              </label>
                               <input
                                 type="number"
                                 step="0.5"
                                 min="0"
-                                max="100"
+                                max={evalMaxMarks}
                                 placeholder="e.g. 85"
-                                className="w-full px-3 py-2 bg-muted/40 border border-border rounded-xl text-foreground focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none transition-all"
+                                className="w-full px-3 py-2 bg-muted/40 border border-border rounded-xl text-foreground focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none transition-all disabled:opacity-60"
                                 value={evalMarks}
                                 onChange={(e) => setEvalMarks(e.target.value)}
                               />
@@ -678,9 +796,11 @@ export default function DuplicateCompareModal({ uploadId, onClose }: DuplicateCo
                                 value={evalStatus}
                                 onChange={(e) => setEvalStatus(e.target.value)}
                               >
+                                <option value="Pending Evaluation">Pending Evaluation</option>
                                 <option value="Ready for Review">Ready for Review</option>
                                 <option value="Under Review">Under Review</option>
                                 <option value="Evaluation Completed">Evaluation Completed</option>
+                                <option value="Resubmission Requested">Resubmission Requested</option>
                                 <option value="Requires Further Review">Requires Further Review</option>
                               </select>
                             </div>
@@ -730,7 +850,12 @@ export default function DuplicateCompareModal({ uploadId, onClose }: DuplicateCo
                         ) : (
                           <div className="p-4 rounded-xl bg-muted/40 border border-border text-xs text-muted-foreground space-y-2">
                             <p className="font-semibold text-foreground">Current Evaluation Record</p>
-                            <p><strong>Marks:</strong> {evalMarks ? `${evalMarks} / 100` : "Not evaluated yet"}</p>
+                            {isAcademicStaff && (
+                              <p className="text-[11px] text-amber-600 dark:text-amber-400 font-medium bg-amber-500/10 border border-amber-500/20 rounded-lg px-2.5 py-1.5">
+                                Read-Only: Only the assignment creator/owner or an Administrator can evaluate this submission.
+                              </p>
+                            )}
+                            <p><strong>Marks:</strong> {evalMarks ? `${evalMarks} / ${evalMaxMarks}` : "Not evaluated yet"}</p>
                             <p><strong>Status:</strong> {evalStatus}</p>
                             <p><strong>Decision:</strong> {evalDecision}</p>
                             {evalComments && (
@@ -756,269 +881,145 @@ export default function DuplicateCompareModal({ uploadId, onClose }: DuplicateCo
               {activeView === 'split' && (() => {
                 const evidenceRecords = data?.evidence_records || [];
                 const currentEv = evidenceRecords[currentEvidenceIdx] || null;
-                const uploadPdfPageUrl = uploadedPdfUrl && currentEv?.uploaded_page
-                  ? `${uploadedPdfUrl}#page=${currentEv.uploaded_page}`
-                  : uploadedPdfUrl;
-                const matchedPdfPageUrl = matchedPdfUrl && matchedPdfUrl !== "missing" && currentEv?.reference_page
-                  ? `${matchedPdfUrl}#page=${currentEv.reference_page}`
-                  : matchedPdfUrl;
 
                 return (
                   <div className="flex-1 flex flex-col overflow-hidden bg-muted/20">
-                    {/* Evidence Navigation & Legend Header */}
-                    <div className="px-5 py-2.5 bg-card border-b border-border flex flex-wrap items-center justify-between gap-3 text-xs shrink-0">
+                    {/* Evidence Navigation, Legend & Optional Sync Scroll Toggle */}
+                    <div className="px-4 py-2 bg-card border-b border-border flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
                       {/* Evidence Color Legend */}
-                      <div className="flex items-center gap-3">
+                      <div className="flex items-center gap-3 flex-wrap">
                         <span className="font-semibold text-muted-foreground uppercase text-[10px] tracking-wider">Highlight Legend:</span>
-                        <span className="inline-flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-full bg-red-500 inline-block"/> Exact Match (Red)</span>
-                        <span className="inline-flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-full bg-yellow-500 inline-block"/> Paraphrase (Yellow)</span>
-                        <span className="inline-flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-full bg-orange-500 inline-block"/> Moderate (Orange)</span>
+                        <span className="inline-flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-full bg-red-500 inline-block"/> Exact Match</span>
+                        <span className="inline-flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-full bg-yellow-500 inline-block"/> Paraphrase</span>
+                        <span className="inline-flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-full bg-orange-500 inline-block"/> Moderate</span>
                       </div>
 
-                      {/* Matched Sentence Navigator */}
-                      {evidenceRecords.length > 0 ? (
-                        <div className="flex items-center gap-2">
-                          <span className="font-mono text-xs text-muted-foreground">
-                            Sentence <span className="font-bold text-foreground">{currentEvidenceIdx + 1}</span> of {evidenceRecords.length}
-                            {currentEv?.uploaded_page ? ` (Page ${currentEv.uploaded_page})` : ""}
-                          </span>
-                          <div className="flex items-center gap-1 border border-border rounded-lg p-0.5 bg-muted/50">
-                            <button
-                              type="button"
-                              onClick={() => setCurrentEvidenceIdx((prev) => Math.max(0, prev - 1))}
-                              disabled={currentEvidenceIdx === 0}
-                              className="p-1 hover:bg-card rounded text-muted-foreground hover:text-foreground disabled:opacity-30 disabled:hover:bg-transparent"
-                              title="Previous Matched Sentence"
-                            >
-                              <ChevronLeft className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setCurrentEvidenceIdx((prev) => Math.min(evidenceRecords.length - 1, prev + 1))}
-                              disabled={currentEvidenceIdx >= evidenceRecords.length - 1}
-                              className="p-1 hover:bg-card rounded text-muted-foreground hover:text-foreground disabled:opacity-30 disabled:hover:bg-transparent"
-                              title="Next Matched Sentence"
-                            >
-                              <ChevronRight className="w-3.5 h-3.5" />
-                            </button>
+                      <div className="flex items-center gap-3 flex-wrap">
+                        {/* Optional Sync Scroll (OFF by default — panes operate independently) */}
+                        <label className="inline-flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground cursor-pointer select-none">
+                          <input
+                            type="checkbox"
+                            checked={syncScroll}
+                            onChange={(e) => setSyncScroll(e.target.checked)}
+                            className="rounded border-border text-primary focus:ring-primary/20"
+                          />
+                          <span>Sync Scroll</span>
+                        </label>
+
+                        {/* Matched Sentence Navigator */}
+                        {evidenceRecords.length > 0 ? (
+                          <div className="flex items-center gap-2">
+                            <span className="font-mono text-[11px] text-muted-foreground">
+                              Match <span className="font-bold text-foreground">{currentEvidenceIdx + 1}</span> / {evidenceRecords.length}
+                              {currentEv?.uploaded_page ? ` (Sub. p${currentEv.uploaded_page}${currentEv?.reference_page ? ` ↔ Ref. p${currentEv.reference_page}` : ""})` : ""}
+                            </span>
+                            <div className="flex items-center gap-1 border border-border rounded-lg p-0.5 bg-muted/50">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setCurrentEvidenceIdx((prev) => Math.max(0, prev - 1));
+                                  setEvidenceJumpNonce((n) => n + 1);
+                                }}
+                                disabled={currentEvidenceIdx === 0}
+                                className="p-1 hover:bg-card rounded text-muted-foreground hover:text-foreground disabled:opacity-30 disabled:hover:bg-transparent"
+                                title="Previous Matched Sentence"
+                              >
+                                <ChevronLeft className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setCurrentEvidenceIdx((prev) => Math.min(evidenceRecords.length - 1, prev + 1));
+                                  setEvidenceJumpNonce((n) => n + 1);
+                                }}
+                                disabled={currentEvidenceIdx >= evidenceRecords.length - 1}
+                                className="p-1 hover:bg-card rounded text-muted-foreground hover:text-foreground disabled:opacity-30 disabled:hover:bg-transparent"
+                                title="Next Matched Sentence"
+                              >
+                                <ChevronRight className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
                           </div>
-                        </div>
-                      ) : (
-                        <span className="text-muted-foreground italic text-[11px]">No matching sentences in evidence index</span>
-                      )}
+                        ) : (
+                          <span className="text-muted-foreground italic text-[11px]">No matching sentences in evidence index</span>
+                        )}
+                      </div>
                     </div>
 
                     {/* Active Match Snippet Bar */}
                     {currentEv && (
-                      <div className="px-5 py-2 bg-muted/40 border-b border-border/80 flex items-center justify-between text-xs shrink-0 gap-4">
+                      <div className="px-4 py-1.5 bg-muted/40 border-b border-border/80 flex items-center justify-between text-xs shrink-0 gap-4">
                         <div className="flex items-center gap-2 truncate min-w-0">
                           <span className={`px-2 py-0.5 rounded text-[10px] font-bold shrink-0 ${
                             currentEv.color === "red" ? "bg-red-500/10 text-red-600 dark:text-red-400 border border-red-500/20" :
                             currentEv.color === "yellow" ? "bg-yellow-500/10 text-yellow-600 dark:text-yellow-400 border border-yellow-500/20" :
                             "bg-orange-500/10 text-orange-600 dark:text-orange-400 border border-orange-500/20"
                           }`}>
-                            {currentEv.match_type || "Match"} {currentEv.score ? `(${Math.round(currentEv.score)}%)` : ""}
+                            {currentEv.match_type || "Match"}{" "}
+                            {currentEv.score !== undefined && currentEv.score !== null
+                              ? `(${currentEv.score <= 1 ? Math.round(currentEv.score * 100) : Math.round(currentEv.score)}%)`
+                              : ""}
                           </span>
                           <span className="text-foreground truncate font-medium italic">
                             &ldquo;{currentEv.matched_sentence}&rdquo;
                           </span>
                         </div>
                         <span className="text-muted-foreground text-[11px] shrink-0 font-mono">
-                          {currentEv.location_status || `Page ${currentEv.uploaded_page}`}
+                          {currentEv.location_status || `Page ${currentEv.uploaded_page || 1}`}
                         </span>
                       </div>
                     )}
 
-                    {/* Two-Column Split Document Viewer */}
+                    {/* Independent Two-Column Split Document Viewer */}
                     <div className="flex-1 flex flex-col md:flex-row overflow-hidden">
-                      {/* Left Column: Reference Document */}
-                      <div className="flex-1 border-r border-border flex flex-col overflow-hidden">
-                        <div className="px-4 py-3 border-b border-border bg-muted/40 text-sm flex justify-between items-center gap-2 shrink-0">
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-2 flex-wrap">
-                              <span className="text-muted-foreground text-xs uppercase font-bold">Reference Match:</span>
-                              {data.reference_document?.matched_student ? (
-                                <span className="font-semibold text-primary">{data.reference_document.matched_student}</span>
-                              ) : (
-                                <span className="font-semibold text-muted-foreground italic">No Match Found</span>
-                              )}
-                              {data.reference_document?.section_name && (
-                                <span className="px-2 py-0.5 rounded-full bg-primary/10 text-primary text-xs font-semibold border border-primary/20">
-                                  {data.reference_document.section_name}
-                                </span>
-                              )}
-                              {data.reference_document?.assignment_title && (
-                                <span className="text-xs text-muted-foreground truncate max-w-[150px]" title={data.reference_document.assignment_title}>
-                                  {data.reference_document.assignment_title}
-                                </span>
-                              )}
-                            </div>
-                            {data.reference_document?.file_name && (
-                              <p className="text-xs text-muted-foreground truncate mt-0.5" title={data.reference_document.file_name}>
-                                {data.reference_document.file_name}
-                                {data.reference_document.upload_time && ` · ${data.reference_document.upload_time}`}
-                              </p>
-                            )}
-                          </div>
+                      {/* Left Panel: Reference Document */}
+                      <DocumentPaneViewer
+                        roleLabel="Reference Document"
+                        roleAccent="blue"
+                        uploadId={data.reference_upload_id || data.reference_document?.id || null}
+                        comparisonUploadId={uploadId}
+                        targetType="matched"
+                        fileName={data.reference_document?.file_name}
+                        studentName={data.reference_document?.matched_student}
+                        sectionName={data.reference_document?.section_name}
+                        assignmentTitle={data.reference_document?.assignment_title}
+                        uploadTime={data.reference_document?.upload_time}
+                        highlightedChunks={data.matched_highlighted || []}
+                        emptyStateVariant={metricsData?.isUnavailable ? "warning" : "clean"}
+                        emptyStateTitle={
+                          metricsData?.isUnavailable
+                            ? `Analysis ${metricsData.analysisStatus}`
+                            : "Verified Independent Submission"
+                        }
+                        emptyStateDescription={
+                          metricsData?.isUnavailable
+                            ? "Automated comparison has not completed yet. This submission is not verified clean."
+                            : "No matching peer reference document was detected in the repository."
+                        }
+                        requestedPage={evidenceJumpNonce > 0 ? (currentEv?.reference_page || null) : null}
+                        requestedPageNonce={evidenceJumpNonce}
+                        scrollContainerRef={leftScrollRef}
+                        onPaneScroll={() => handlePaneScroll('left')}
+                      />
 
-                          {data.reference_upload_id && (
-                            <button
-                              onClick={async () => {
-                                try {
-                                  const res = await api.get(`/admin/download/${data.reference_upload_id}`, { responseType: 'blob' });
-                                  const url = window.URL.createObjectURL(new Blob([res.data]));
-                                  const link = document.createElement('a');
-                                  link.href = url;
-                                  link.setAttribute('download', data.reference_document?.file_name || 'reference_doc');
-                                  document.body.appendChild(link);
-                                  link.click();
-                                  link.remove();
-                                } catch (err: any) {
-                                  alert(err.response?.data?.detail || "Download failed");
-                                }
-                              }}
-                              className="px-2.5 py-1.5 bg-card hover:bg-muted text-xs font-semibold text-foreground rounded-lg border border-border flex items-center gap-1.5 shrink-0 transition-colors shadow-sm"
-                              title="Download Reference Document"
-                            >
-                              <Download className="w-3.5 h-3.5" />
-                              <span>Download</span>
-                            </button>
-                          )}
-                        </div>
-
-                        <div className="flex-1 p-3 overflow-hidden bg-background">
-                          {data.uploaded_document?.file_name?.toLowerCase().endsWith('.pdf') || data.uploaded_file?.toLowerCase().endsWith('.pdf') ? (
-                            !data.reference_upload_id || !data.reference_document?.file_name ? (
-                              <div className="flex flex-col h-full items-center justify-center text-muted-foreground space-y-2 p-6 text-center">
-                                <CheckCircle className="w-10 h-10 text-emerald-500" />
-                                <p className="text-sm font-bold text-foreground">Verified Independent Submission</p>
-                                <p className="text-xs max-w-xs text-muted-foreground">
-                                  No matching peer reference document was detected in the repository. All content is verified clean and original.
-                                </p>
-                              </div>
-                            ) : matchedPdfUrl === "missing" ? (
-                              <div className="flex h-full items-center justify-center text-destructive text-sm font-semibold">
-                                Reference Document Unavailable
-                              </div>
-                            ) : matchedPdfPageUrl ? (
-                              <iframe src={matchedPdfPageUrl} className="w-full h-full rounded-xl border border-border bg-white" title="Reference Document Preview" />
-                            ) : (
-                              <div className="flex h-full items-center justify-center text-muted-foreground">
-                                <Loader2 className="w-6 h-6 animate-spin mr-2 text-primary" />
-                                <span>Loading Reference PDF...</span>
-                              </div>
-                            )
-                          ) : (
-                            !data.reference_document?.file_name ? (
-                              <div className="flex flex-col h-full items-center justify-center text-muted-foreground space-y-2 p-6 text-center">
-                                <CheckCircle className="w-10 h-10 text-emerald-500" />
-                                <p className="text-sm font-bold text-foreground">Verified Independent Submission</p>
-                                <p className="text-xs max-w-xs text-muted-foreground">
-                                  No matching peer reference document was detected in the repository.
-                                </p>
-                              </div>
-                            ) : (
-                              <div className="bg-card border border-border p-6 rounded-xl h-full overflow-y-auto text-sm leading-relaxed text-foreground whitespace-pre-wrap">
-                                {data.matched_highlighted?.map((chunk: any, i: number) => (
-                                  <span
-                                    key={i}
-                                    className={`mr-1 px-1 rounded transition-colors ${
-                                      chunk.color === 'red' ? 'bg-red-500/20 text-red-700 dark:text-red-300 font-medium' :
-                                      chunk.color === 'yellow' ? 'bg-yellow-500/20 text-yellow-700 dark:text-yellow-300' :
-                                      chunk.color === 'orange' ? 'bg-orange-500/20 text-orange-700 dark:text-orange-300' :
-                                      'bg-transparent'
-                                    }`}
-                                  >
-                                    {chunk.text}
-                                  </span>
-                                ))}
-                              </div>
-                            )
-                          )}
-                        </div>
-                      </div>
-
-                      {/* Right Column: Uploaded Document */}
-                      <div className="flex-1 flex flex-col overflow-hidden">
-                        <div className="px-4 py-3 border-b border-border bg-muted/40 text-sm flex justify-between items-center gap-2 shrink-0">
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-2 flex-wrap">
-                              <span className="text-muted-foreground text-xs uppercase font-bold">Uploaded Submission:</span>
-                              <span className="font-semibold text-foreground truncate max-w-[180px]" title={data.uploaded_document?.file_name || data.uploaded_file}>
-                                {data.uploaded_document?.file_name || data.uploaded_file}
-                              </span>
-                              {data.uploaded_document?.section_name && (
-                                <span className="px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-xs font-semibold border border-emerald-500/20">
-                                  {data.uploaded_document.section_name}
-                                </span>
-                              )}
-                              {data.uploaded_document?.assignment_title && (
-                                <span className="text-xs text-muted-foreground truncate max-w-[150px]" title={data.uploaded_document.assignment_title}>
-                                  {data.uploaded_document.assignment_title}
-                                </span>
-                              )}
-                            </div>
-                            {data.uploaded_document?.upload_time && (
-                              <p className="text-xs text-muted-foreground mt-0.5">
-                                Submitted: {data.uploaded_document.upload_time}
-                              </p>
-                            )}
-                          </div>
-
-                          {data.uploaded_document?.id && (
-                            <button
-                              onClick={async () => {
-                                try {
-                                  const res = await api.get(`/admin/download/${data.uploaded_document.id}`, { responseType: 'blob' });
-                                  const url = window.URL.createObjectURL(new Blob([res.data]));
-                                  const link = document.createElement('a');
-                                  link.href = url;
-                                  link.setAttribute('download', data.uploaded_document?.file_name || 'uploaded_doc');
-                                  document.body.appendChild(link);
-                                  link.click();
-                                  link.remove();
-                                } catch (err: any) {
-                                  alert(err.response?.data?.detail || "Download failed");
-                                }
-                              }}
-                              className="px-2.5 py-1.5 bg-card hover:bg-muted text-xs font-semibold text-foreground rounded-lg border border-border flex items-center gap-1.5 shrink-0 transition-colors shadow-sm"
-                              title="Download Uploaded Document"
-                            >
-                              <Download className="w-3.5 h-3.5" />
-                              <span>Download</span>
-                            </button>
-                          )}
-                        </div>
-
-                        <div className="flex-1 p-3 overflow-hidden bg-background">
-                          {data.uploaded_document?.file_name?.toLowerCase().endsWith('.pdf') || data.uploaded_file?.toLowerCase().endsWith('.pdf') ? (
-                            uploadPdfPageUrl ? (
-                              <iframe src={uploadPdfPageUrl} className="w-full h-full rounded-xl border border-border bg-white" title="Uploaded Document Preview" />
-                            ) : (
-                              <div className="flex h-full items-center justify-center text-muted-foreground">
-                                <Loader2 className="w-6 h-6 animate-spin mr-2 text-primary" />
-                                <span>Loading Uploaded PDF...</span>
-                              </div>
-                            )
-                          ) : (
-                            <div className="bg-card border border-border p-6 rounded-xl h-full overflow-y-auto text-sm leading-relaxed text-foreground whitespace-pre-wrap">
-                              {data.uploaded_highlighted?.map((chunk: any, i: number) => (
-                                <span
-                                  key={i}
-                                  className={`mr-1 px-1 rounded transition-colors ${
-                                    chunk.color === 'red' ? 'bg-red-500/20 text-red-700 dark:text-red-300 font-medium' :
-                                    chunk.color === 'yellow' ? 'bg-yellow-500/20 text-yellow-700 dark:text-yellow-300' :
-                                    chunk.color === 'orange' ? 'bg-orange-500/20 text-orange-700 dark:text-orange-300' :
-                                    'bg-transparent'
-                                  }`}
-                                >
-                                  {chunk.text}
-                                </span>
-                              ))}
-                            </div>
-                          )}
-                        </div>
-                      </div>
+                      {/* Right Panel: Submitted Document */}
+                      <DocumentPaneViewer
+                        roleLabel="Submitted Document"
+                        roleAccent="emerald"
+                        uploadId={data.uploaded_document?.id || uploadId}
+                        comparisonUploadId={uploadId}
+                        targetType="uploaded"
+                        fileName={data.uploaded_document?.file_name || data.uploaded_file}
+                        studentName={data.uploaded_document?.uploaded_by_name || data.uploaded_document?.student_name}
+                        sectionName={data.uploaded_document?.section_name}
+                        assignmentTitle={data.uploaded_document?.assignment_title}
+                        uploadTime={data.uploaded_document?.upload_time}
+                        highlightedChunks={data.uploaded_highlighted || []}
+                        requestedPage={evidenceJumpNonce > 0 ? (currentEv?.uploaded_page || null) : null}
+                        requestedPageNonce={evidenceJumpNonce}
+                        scrollContainerRef={rightScrollRef}
+                        onPaneScroll={() => handlePaneScroll('right')}
+                      />
                     </div>
                   </div>
                 );

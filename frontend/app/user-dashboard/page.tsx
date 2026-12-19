@@ -91,7 +91,7 @@ export default function UserDashboard() {
         <div>
           <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-semibold bg-primary/10 text-primary border border-primary/20 mb-2">
             <BookOpen className="w-3.5 h-3.5" />
-            <span>Student Portal · Section {userProfile?.section_name || "CSE-A"}</span>
+            <span>Student Portal · Section {userProfile?.section_name || "Unassigned"}</span>
           </div>
           <h1 className="text-2xl sm:text-3xl font-extrabold text-foreground">Coursework & Results Portal</h1>
           <p className="text-muted-foreground mt-1 text-sm">
@@ -128,7 +128,7 @@ export default function UserDashboard() {
             <span className="text-muted-foreground text-[11px] font-semibold uppercase tracking-wider block">Cohort Section</span>
             <span className="font-bold text-foreground mt-0.5 block font-mono">
               <span className="px-2 py-0.5 rounded-full bg-primary/10 text-primary border border-primary/20 text-xs">
-                {userProfile.section_name || "CSE-A"}
+                {userProfile.section_name || "Unassigned"}
               </span>
             </span>
           </div>
@@ -177,7 +177,7 @@ export default function UserDashboard() {
               <h2 className="text-lg font-bold text-foreground">Assigned Coursework for Your Section</h2>
             </div>
             <p className="text-xs text-muted-foreground mt-0.5">
-              Coursework officially assigned to your cohort (<span className="font-semibold text-primary">{userProfile?.section_name || "CSE-A"}</span>). Review instructions and submit before the deadline.
+              Coursework officially assigned to your cohort (<span className="font-semibold text-primary">{userProfile?.section_name || "Unassigned"}</span>). Review instructions and submit before the deadline.
             </p>
           </div>
           <span className="px-3 py-1 rounded-full text-xs font-semibold bg-muted text-foreground border border-border self-start sm:self-auto">
@@ -198,29 +198,47 @@ export default function UserDashboard() {
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {assignments.map((assign) => {
-              // Match student's upload to this assignment
-              const matchingUpload = uploads.find(
-                (u) =>
-                  (u.assignment_id && u.assignment_id === assign.id) ||
-                  (u.assignment_title &&
-                    assign.title &&
-                    u.assignment_title.toLowerCase().trim() === assign.title.toLowerCase().trim())
-              ) || (assign as any).my_submission;
+              // Match strictly by assignment_id (never fuzzy title — avoids colliding duplicate titles)
+              const matchingUpload =
+                uploads.find((u) => u.assignment_id && Number(u.assignment_id) === Number(assign.id)) ||
+                (assign as any).my_submission;
 
               const isSubmitted = !!matchingUpload || !!assign.is_submitted;
-              const isEvaluated = isSubmitted && (matchingUpload?.evaluation_status === "Evaluation Completed" || assign.submission_status === "Evaluated");
+              const analysisStatus = matchingUpload?.analysis_status || assign.analysis_status || (isSubmitted ? "Completed" : "Not Submitted");
+              const evalStatus = matchingUpload?.evaluation_status || assign.evaluation_status || "Pending Evaluation";
+              const isEvaluated =
+                isSubmitted &&
+                (evalStatus === "Evaluation Completed" ||
+                  (matchingUpload?.marks !== null && matchingUpload?.marks !== undefined && evalStatus === "Evaluation Completed"));
               const isRevisionRequested =
+                evalStatus === "Resubmission Requested" ||
                 assign.submission_status === "Resubmission Requested" ||
-                matchingUpload?.evaluation_status === "Resubmission Requested" ||
                 (assign as any).evaluation_decision === "Needs Revision";
+
+              const availState = assign.availability_state;
+              const isDeactivated =
+                availState === "deactivated" ||
+                availState === "section_deactivated" ||
+                assign.section_is_active === false ||
+                ["Draft", "Closed", "Archived"].includes(assign.status);
 
               const nowMs = Date.now();
               const dueMs = assign.due_date ? new Date(assign.due_date).getTime() : 0;
               const startMs = assign.start_date ? new Date(assign.start_date).getTime() : 0;
-              const isFuture = startMs > 0 && nowMs < startMs;
+              const lateMs = assign.late_deadline ? new Date(assign.late_deadline).getTime() : 0;
+              const isFuture = availState ? availState === "scheduled" : startMs > 0 && nowMs < startMs;
               const isPastDue = dueMs > 0 && nowMs > dueMs;
-              const isDeadlineClosed = (!isSubmitted || isRevisionRequested) && isPastDue && !assign.allow_late_submissions;
-              const isLateAllowed = (!isSubmitted || isRevisionRequested) && isPastDue && assign.allow_late_submissions;
+              const isLateExpired = assign.allow_late_submissions && lateMs > 0 && nowMs > lateMs;
+              const isDeadlineClosed = availState
+                ? availState === "deadline_closed"
+                : isPastDue && (!assign.allow_late_submissions || isLateExpired);
+              const isLateAllowed = availState
+                ? availState === "late_open"
+                : isPastDue && assign.allow_late_submissions && !isLateExpired;
+              const canSubmitNow =
+                typeof assign.is_available === "boolean"
+                  ? assign.is_available
+                  : !isDeactivated && !isFuture && !isDeadlineClosed;
 
               return (
                 <div
@@ -230,6 +248,8 @@ export default function UserDashboard() {
                       ? "bg-muted/15 border-border"
                       : isRevisionRequested
                       ? "bg-amber-500/5 border-amber-500/30 shadow-sm"
+                      : isDeactivated
+                      ? "bg-muted/10 border-border/70 opacity-90"
                       : "bg-card border-border hover:border-primary/40 shadow-sm"
                   }`}
                 >
@@ -251,48 +271,73 @@ export default function UserDashboard() {
                         </h3>
                       </div>
 
-                      {/* Status Pill */}
-                      {isRevisionRequested ? (
-                        <span className="px-2.5 py-1 rounded-full text-xs font-semibold bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30 inline-flex items-center gap-1 shrink-0">
-                          <AlertCircle className="w-3.5 h-3.5" />
-                          <span>Resubmission Requested</span>
-                        </span>
-                      ) : isSubmitted ? (
-                        <span
-                          className={`px-2.5 py-1 rounded-full text-xs font-semibold inline-flex items-center gap-1 border shrink-0 ${
-                            matchingUpload?.is_late || assign.is_late
-                              ? "bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20"
-                              : "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20"
-                          }`}
-                        >
-                          <CheckCircle className="w-3.5 h-3.5" />
-                          <span>{matchingUpload?.is_late || assign.is_late ? "Submitted Late" : "Submitted"}</span>
-                        </span>
-                      ) : isDeadlineClosed ? (
-                        <span className="px-2.5 py-1 rounded-full text-xs font-semibold bg-destructive/10 text-destructive border border-destructive/20 inline-flex items-center gap-1 shrink-0">
-                          <AlertCircle className="w-3.5 h-3.5" />
-                          <span>Deadline Closed</span>
-                        </span>
-                      ) : isLateAllowed ? (
-                        <span className="px-2.5 py-1 rounded-full text-xs font-semibold bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20 inline-flex items-center gap-1 shrink-0">
-                          <AlertTriangle className="w-3.5 h-3.5" />
-                          <span>Late Allowed</span>
-                        </span>
-                      ) : isFuture ? (
-                        <span className="px-2.5 py-1 rounded-full text-xs font-semibold bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/20 shrink-0">
-                          Scheduled
-                        </span>
-                      ) : (
-                        <span className="px-2.5 py-1 rounded-full text-xs font-semibold bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/20 shrink-0">
-                          Pending Submission
-                        </span>
-                      )}
+                      {/* Authoritative Status Pill(s) */}
+                      <div className="flex flex-col items-end gap-1 shrink-0">
+                        {isRevisionRequested ? (
+                          <span className="px-2.5 py-1 rounded-full text-xs font-semibold bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30 inline-flex items-center gap-1">
+                            <AlertCircle className="w-3.5 h-3.5" />
+                            <span>Resubmission Requested</span>
+                          </span>
+                        ) : isSubmitted ? (
+                          <span
+                            className={`px-2.5 py-1 rounded-full text-xs font-semibold inline-flex items-center gap-1 border ${
+                              matchingUpload?.is_late || assign.is_late
+                                ? "bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20"
+                                : "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20"
+                            }`}
+                          >
+                            <CheckCircle className="w-3.5 h-3.5" />
+                            <span>{matchingUpload?.is_late || assign.is_late ? "Submitted Late" : "Submitted"}</span>
+                          </span>
+                        ) : isDeactivated ? (
+                          <span className="px-2.5 py-1 rounded-full text-xs font-semibold bg-slate-500/15 text-slate-600 dark:text-slate-300 border border-slate-500/30 inline-flex items-center gap-1">
+                            <AlertCircle className="w-3.5 h-3.5" />
+                            <span>Temporarily Unavailable</span>
+                          </span>
+                        ) : isDeadlineClosed ? (
+                          <span className="px-2.5 py-1 rounded-full text-xs font-semibold bg-destructive/10 text-destructive border border-destructive/20 inline-flex items-center gap-1">
+                            <AlertCircle className="w-3.5 h-3.5" />
+                            <span>Deadline Closed</span>
+                          </span>
+                        ) : isLateAllowed ? (
+                          <span className="px-2.5 py-1 rounded-full text-xs font-semibold bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20 inline-flex items-center gap-1">
+                            <AlertTriangle className="w-3.5 h-3.5" />
+                            <span>Late Allowed</span>
+                          </span>
+                        ) : isFuture ? (
+                          <span className="px-2.5 py-1 rounded-full text-xs font-semibold bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/20">
+                            Scheduled
+                          </span>
+                        ) : (
+                          <span className="px-2.5 py-1 rounded-full text-xs font-semibold bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/20">
+                            Pending Submission
+                          </span>
+                        )}
+
+                        {isSubmitted && (analysisStatus === "Analysis Failed" || analysisStatus === "Processing" || analysisStatus === "Pending Analysis") && (
+                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${
+                            analysisStatus === "Analysis Failed"
+                              ? "bg-rose-500/10 text-rose-600 dark:text-rose-400 border-rose-500/20"
+                              : "bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20"
+                          }`}>
+                            {analysisStatus}
+                          </span>
+                        )}
+                      </div>
                     </div>
 
                     {assign.instructions && (
                       <p className="text-xs text-muted-foreground line-clamp-2 leading-relaxed">
                         {assign.instructions}
                       </p>
+                    )}
+
+                    {/* Deactivated / paused notice */}
+                    {!isSubmitted && isDeactivated && (
+                      <div className="p-2.5 rounded-xl bg-slate-500/10 border border-slate-500/20 text-[11px] text-slate-600 dark:text-slate-300 flex items-center gap-2">
+                        <AlertCircle className="w-4 h-4 shrink-0" />
+                        <span>{assign.block_reason || "This assignment is temporarily unavailable for new submissions."}</span>
+                      </div>
                     )}
 
                     {/* Resubmission feedback banner */}
@@ -309,7 +354,7 @@ export default function UserDashboard() {
                     )}
 
                     {/* Late notice banner */}
-                    {!isSubmitted && isLateAllowed && (
+                    {!isSubmitted && !isDeactivated && isLateAllowed && (
                       <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/20 text-[11px] text-amber-700 dark:text-amber-300 flex items-center gap-2">
                         <AlertTriangle className="w-4 h-4 shrink-0 text-amber-600" />
                         <span>Deadline has passed. Late submission is permitted with possible grading penalty.</span>
@@ -323,9 +368,10 @@ export default function UserDashboard() {
                       dueDate={assign.due_date}
                       startDate={assign.start_date}
                       allowLateSubmissions={assign.allow_late_submissions}
-                      lateDeadline={assign.late_deadline}
+                      lateDeadline={assign.late_deadline || undefined}
                       isSubmitted={isSubmitted && !isRevisionRequested}
                       isLate={matchingUpload?.is_late || assign.is_late}
+                      isDeactivated={isDeactivated}
                     />
                   </div>
 
@@ -338,8 +384,10 @@ export default function UserDashboard() {
                     </div>
 
                     {isRevisionRequested ? (
-                      isDeadlineClosed ? (
-                        <span className="text-xs text-destructive italic font-medium">Deadline closed. Revisions no longer accepted.</span>
+                      !canSubmitNow ? (
+                        <span className="text-xs text-destructive italic font-medium">
+                          {assign.block_reason || "Revisions are currently closed."}
+                        </span>
                       ) : (
                         <button
                           onClick={() => setActiveAssignmentToSubmit(assign)}
@@ -356,15 +404,14 @@ export default function UserDashboard() {
                             <span className="font-extrabold text-emerald-600 dark:text-emerald-400 font-mono">
                               {matchingUpload?.marks ?? (assign as any).marks_awarded} / {matchingUpload?.max_marks || assign.max_marks}
                             </span>
-                            {(matchingUpload?.evaluation_comments || (assign as any).evaluation_feedback) && (
+                            {(matchingUpload?.comments || matchingUpload?.evaluation_comments || (assign as any).evaluation_feedback) && (
                               <button
                                 onClick={() => setSelectedFeedback(matchingUpload || {
                                   marks: (assign as any).marks_awarded,
                                   max_marks: assign.max_marks,
-                                  evaluation_comments: (assign as any).evaluation_feedback,
+                                  comments: (assign as any).evaluation_feedback,
                                   decision: (assign as any).evaluation_decision,
-                                  evaluated_at: "Recent",
-                                  file_name: assign.title
+                                  assignment_title: assign.title
                                 })}
                                 className="px-2 py-1 text-[11px] rounded-lg bg-primary/10 text-primary hover:bg-primary/20 transition font-semibold"
                               >
@@ -373,13 +420,19 @@ export default function UserDashboard() {
                             )}
                           </div>
                         ) : (
-                          <span className="text-muted-foreground text-[11px] italic">Awaiting Evaluation</span>
+                          <span className="text-muted-foreground text-[11px] italic">
+                            {evalStatus && evalStatus !== "Pending Evaluation" ? evalStatus : "Awaiting Evaluation"}
+                          </span>
                         )}
                       </div>
+                    ) : isDeactivated ? (
+                      <span className="text-xs text-muted-foreground italic font-medium">Temporarily Unavailable</span>
                     ) : isDeadlineClosed ? (
                       <span className="text-xs text-muted-foreground italic font-medium">Submissions are no longer accepted.</span>
                     ) : isFuture ? (
                       <span className="text-xs text-muted-foreground italic font-medium">Assignment Opens Soon</span>
+                    ) : !canSubmitNow ? (
+                      <span className="text-xs text-muted-foreground italic font-medium">{assign.block_reason || "Unavailable"}</span>
                     ) : isLateAllowed ? (
                       <button
                         onClick={() => setActiveAssignmentToSubmit(assign)}
@@ -437,23 +490,39 @@ export default function UserDashboard() {
                       )}
                     </td>
                     <td className="py-4 px-3">
-                      <span
-                        className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-bold border ${
-                          file.similarity_score >= 60
-                            ? "bg-red-500/10 text-red-600 dark:text-red-400 border-red-500/30"
-                            : file.similarity_score >= 30
-                            ? "bg-yellow-500/10 text-yellow-600 dark:text-yellow-400 border-yellow-500/30"
-                            : "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/30"
-                        }`}
-                      >
-                        {file.similarity_score ? `${file.similarity_score.toFixed(0)}% Match` : "0% Match"}
-                      </span>
+                      {file.analysis_status === "Analysis Failed" ? (
+                        <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-bold border bg-rose-500/10 text-rose-600 dark:text-rose-400 border-rose-500/30">
+                          Analysis Failed
+                        </span>
+                      ) : file.analysis_status === "Pending Analysis" || file.analysis_status === "Processing" ? (
+                        <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-bold border bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/30">
+                          {file.analysis_status}
+                        </span>
+                      ) : file.similarity_score === null || file.similarity_score === undefined ? (
+                        <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-bold border bg-muted text-muted-foreground border-border">
+                          Unavailable
+                        </span>
+                      ) : (
+                        <span
+                          className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-bold border ${
+                            file.similarity_score >= 80
+                              ? "bg-red-500/10 text-red-600 dark:text-red-400 border-red-500/30"
+                              : file.similarity_score >= 30
+                              ? "bg-yellow-500/10 text-yellow-600 dark:text-yellow-400 border-yellow-500/30"
+                              : "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/30"
+                          }`}
+                        >
+                          {Number(file.similarity_score).toFixed(0)}% Match
+                        </span>
+                      )}
                     </td>
                     <td className="py-4 px-3">
                       <span
                         className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold border ${
                           file.evaluation_status === "Evaluation Completed"
                             ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/30"
+                            : file.evaluation_status === "Resubmission Requested"
+                            ? "bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30"
                             : file.evaluation_status === "Under Review"
                             ? "bg-blue-500/10 text-blue-600 dark:text-blue-400 border-blue-500/30"
                             : file.evaluation_status === "Requires Further Review"
@@ -463,7 +532,7 @@ export default function UserDashboard() {
                       >
                         {file.evaluation_status && file.evaluation_status !== "Submitted"
                           ? file.evaluation_status
-                          : "Pending Review"}
+                          : "Pending Evaluation"}
                       </span>
                     </td>
                     <td className="py-4 px-3 text-sm">
@@ -481,6 +550,7 @@ export default function UserDashboard() {
                     </td>
                     <td className="py-4 pl-3 text-right">
                       {(file.evaluation_status === "Evaluation Completed" ||
+                        file.evaluation_status === "Resubmission Requested" ||
                         file.evaluation_status === "Requires Further Review") &&
                       (file.comments || file.decision) ? (
                         <button
@@ -567,7 +637,7 @@ export default function UserDashboard() {
         <SubmitAssignmentModal
           isOpen={true}
           assignment={activeAssignmentToSubmit}
-          studentSection={userProfile?.section_name || "CSE-A"}
+          studentSection={userProfile?.section_name || ""}
           onClose={() => setActiveAssignmentToSubmit(null)}
           onSuccess={() => {
             fetchUserData();

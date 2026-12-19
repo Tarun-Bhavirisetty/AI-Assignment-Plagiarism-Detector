@@ -3,6 +3,9 @@ from sqlalchemy.orm import relationship
 from datetime import datetime, timezone, timedelta
 from database import Base
 
+def utc_now():
+    return datetime.now(timezone.utc)
+
 class User(Base):
     __tablename__ = "users"
 
@@ -42,7 +45,7 @@ class EvaluatorSection(Base):
     evaluator_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), index=True)
     section_id = Column(Integer, ForeignKey("sections.id", ondelete="CASCADE"), index=True)
     assigned_by_id = Column(Integer, ForeignKey("users.id"), nullable=True)
-    assigned_at = Column(DateTime, default=lambda: datetime.now(timezone(timedelta(hours=5, minutes=30))))
+    assigned_at = Column(DateTime, default=utc_now)
 
     evaluator = relationship("User", foreign_keys=[evaluator_id], back_populates="assigned_sections")
     section = relationship("Section", back_populates="evaluators")
@@ -69,8 +72,8 @@ class Assignment(Base):
     attachment_path = Column(String, nullable=True)
     attachment_name = Column(String, nullable=True)
     status = Column(String, default="Active") # Draft, Scheduled, Published, Active, Closed, Archived
-    created_at = Column(DateTime, default=lambda: datetime.now(timezone(timedelta(hours=5, minutes=30))))
-    updated_at = Column(DateTime, onupdate=lambda: datetime.now(timezone(timedelta(hours=5, minutes=30))))
+    created_at = Column(DateTime, default=utc_now)
+    updated_at = Column(DateTime, default=utc_now, onupdate=utc_now)
 
     creator = relationship("User", back_populates="created_assignments")
     sections = relationship("AssignmentSection", back_populates="assignment", cascade="all, delete-orphan")
@@ -84,7 +87,8 @@ class AssignmentSection(Base):
     assignment_id = Column(Integer, ForeignKey("assignments.id", ondelete="CASCADE"), index=True)
     section_id = Column(Integer, ForeignKey("sections.id", ondelete="CASCADE"), index=True)
     section_name = Column(String, index=True)
-    assigned_at = Column(DateTime, default=lambda: datetime.now(timezone(timedelta(hours=5, minutes=30))))
+    is_active = Column(Boolean, default=True)
+    assigned_at = Column(DateTime, default=utc_now)
 
     assignment = relationship("Assignment", back_populates="sections")
     section = relationship("Section", back_populates="assignments")
@@ -97,11 +101,11 @@ class Evaluation(Base):
     evaluator_id = Column(Integer, ForeignKey("users.id"), index=True, nullable=True)
     marks = Column(Float, nullable=True)
     max_marks = Column(Float, default=100.0)
-    status = Column(String, default="Submitted") # Submitted, Ready for Review, Under Review, Evaluation Completed, Requires Further Review
+    status = Column(String, default="Pending Evaluation") # Submitted, Ready for Review, Under Review, Evaluation Completed, Requires Further Review, Resubmission Requested
     decision = Column(String, nullable=True) # Cleared, Needs Revision, Academic Overlap Flagged
     comments = Column(Text, nullable=True)
-    created_at = Column(DateTime, default=lambda: datetime.now(timezone(timedelta(hours=5, minutes=30))))
-    updated_at = Column(DateTime, onupdate=lambda: datetime.now(timezone(timedelta(hours=5, minutes=30))))
+    created_at = Column(DateTime, default=utc_now)
+    updated_at = Column(DateTime, default=utc_now, onupdate=utc_now)
 
     upload = relationship("Upload", backref="evaluation_record")
     evaluator = relationship("User", foreign_keys=[evaluator_id])
@@ -116,14 +120,26 @@ class Upload(Base):
     file_type = Column(String)
     hash = Column(String, index=True) # SHA256 exact hash
     file_path = Column(String, nullable=True) # Permanent storage path
-    upload_time = Column(DateTime, default=lambda: datetime.now(timezone(timedelta(hours=5, minutes=30))))
-    similarity_score = Column(Float, nullable=True) # If it's a similar upload
+    upload_time = Column(DateTime, default=utc_now)
+    similarity_score = Column(Float, nullable=True) # Authoritative overall similarity (0-100)
     metadata_json = Column(JSON, nullable=True) # size, format, dimensions, duration, etc.
     
     section_name = Column(String, nullable=True)
     assignment_title = Column(String, nullable=True)
     duplicate_type = Column(String, nullable=True)
-    similarity_status = Column(String, default="Clean", nullable=True) # Clean, Potential Match, Exact Duplicate, Pending Analysis, Processing, Analysis Failed
+    similarity_status = Column(String, default="Pending Analysis", nullable=True) # Clean, Moderate Overlap, Potential Match, Exact Duplicate, Pending Analysis, Processing, Analysis Failed
+    analysis_status = Column(String, default="Pending Analysis", nullable=True) # Pending Analysis, Processing, Completed, Analysis Failed
+    reference_upload_id = Column(Integer, ForeignKey("uploads.id"), nullable=True, index=True)
+    comparison_timestamp = Column(DateTime, nullable=True)
+    detection_method = Column(String, nullable=True)
+    exact_hash_match = Column(Boolean, default=False)
+    normalized_similarity = Column(Float, nullable=True)
+    lexical_similarity = Column(Float, nullable=True)
+    semantic_similarity = Column(Float, nullable=True)
+    sentence_similarity = Column(Float, nullable=True)
+    paragraph_similarity = Column(Float, nullable=True)
+    page_similarity = Column(Float, nullable=True)
+    evidence_count = Column(Integer, default=0)
     is_deleted = Column(Boolean, default=False)
     matched_student = Column(String, nullable=True)
     is_late = Column(Boolean, default=False)
@@ -157,7 +173,7 @@ class SubmissionEvidence(Base):
     similarity_score = Column(Float, nullable=True)
     color = Column(String, default="red") # red, yellow, orange
     location_status = Column(String, default="mapped") # mapped, page_only, unavailable
-    created_at = Column(DateTime, default=lambda: datetime.now(timezone(timedelta(hours=5, minutes=30))))
+    created_at = Column(DateTime, default=utc_now)
 
     upload = relationship("Upload", foreign_keys=[upload_id], back_populates="evidence_records")
     reference_upload = relationship("Upload", foreign_keys=[reference_upload_id])
@@ -191,8 +207,8 @@ class PlagiarismCase(Base):
     upload_id = Column(Integer, ForeignKey("uploads.id"), unique=True)
     status = Column(String, default="New") # New, Under Review, Resolved, Dismissed
     teacher_notes = Column(String, nullable=True)
-    created_at = Column(DateTime, default=lambda: datetime.now(timezone(timedelta(hours=5, minutes=30))))
-    updated_at = Column(DateTime, onupdate=lambda: datetime.now(timezone(timedelta(hours=5, minutes=30))))
+    created_at = Column(DateTime, default=utc_now)
+    updated_at = Column(DateTime, default=utc_now, onupdate=utc_now)
 
 class DetectionConfiguration(Base):
     __tablename__ = "detection_configs"
@@ -211,8 +227,8 @@ class OnlineSourceJob(Base):
     provider = Column(String, default="tavily")
     queries_sent = Column(Integer, default=0)
     error_message = Column(Text, nullable=True)
-    created_at = Column(DateTime, default=lambda: datetime.now(timezone(timedelta(hours=5, minutes=30))))
-    updated_at = Column(DateTime, onupdate=lambda: datetime.now(timezone(timedelta(hours=5, minutes=30))))
+    created_at = Column(DateTime, default=utc_now)
+    updated_at = Column(DateTime, default=utc_now, onupdate=utc_now)
 
     upload = relationship("Upload", backref="source_jobs")
 
@@ -230,7 +246,7 @@ class OnlineSourceResult(Base):
     match_method = Column(String, nullable=True)
     similarity_score = Column(Float, nullable=True)
     source_published_date = Column(String, nullable=True)
-    searched_at = Column(DateTime, default=lambda: datetime.now(timezone(timedelta(hours=5, minutes=30))))
+    searched_at = Column(DateTime, default=utc_now)
 
     job = relationship("OnlineSourceJob", backref="results")
 

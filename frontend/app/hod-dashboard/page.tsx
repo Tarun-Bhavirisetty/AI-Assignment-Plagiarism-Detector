@@ -159,8 +159,17 @@ export default function HodDashboard() {
 
         <div className="p-5 rounded-2xl bg-card border border-border shadow-sm">
           <p className="text-muted-foreground text-[11px] uppercase font-bold tracking-wider">Average Similarity</p>
-          <h4 className="text-3xl font-black text-amber-500 mt-1">{analytics?.average_similarity || 0}%</h4>
-          <span className="text-xs text-red-500 font-semibold mt-1 block">{analytics?.high_similarity_count || 0} Flagged (&ge;90%)</span>
+          <h4 className="text-3xl font-black text-amber-500 mt-1">
+            {analytics?.average_similarity !== null && analytics?.average_similarity !== undefined
+              ? `${analytics.average_similarity}%`
+              : "N/A"}
+          </h4>
+          <span className="text-xs text-red-500 font-semibold mt-1 block">
+            {analytics?.high_similarity_count || 0} Flagged (&ge;80%)
+            {(analytics?.pending_analysis_count || 0) + (analytics?.analysis_failed_count || 0) > 0
+              ? ` · ${(analytics?.pending_analysis_count || 0) + (analytics?.analysis_failed_count || 0)} Pending/Failed`
+              : ""}
+          </span>
         </div>
       </div>
 
@@ -471,15 +480,29 @@ export default function HodDashboard() {
                       </td>
                       <td className="py-4 px-3 text-xs font-bold text-primary">{sub.section_name}</td>
                       <td className="py-4 px-3">
-                        <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-bold border ${
-                          sub.similarity_score >= 90
-                            ? 'bg-red-500/10 text-red-600 dark:text-red-400 border-red-500/30'
-                            : sub.similarity_score >= 60
-                            ? 'bg-yellow-500/10 text-yellow-600 dark:text-yellow-400 border-yellow-500/30'
-                            : 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/30'
-                        }`}>
-                          {sub.similarity_score?.toFixed(0)}%
-                        </span>
+                        {sub.analysis_status === 'Analysis Failed' ? (
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-bold border bg-rose-500/10 text-rose-600 dark:text-rose-400 border-rose-500/30">
+                            Analysis Failed
+                          </span>
+                        ) : sub.analysis_status === 'Pending Analysis' || sub.analysis_status === 'Processing' ? (
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-bold border bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/30">
+                            {sub.analysis_status}
+                          </span>
+                        ) : sub.similarity_score === null || sub.similarity_score === undefined ? (
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-bold border bg-muted text-muted-foreground border-border">
+                            Unavailable
+                          </span>
+                        ) : (
+                          <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-bold border ${
+                            sub.similarity_score >= 80
+                              ? 'bg-red-500/10 text-red-600 dark:text-red-400 border-red-500/30'
+                              : sub.similarity_score >= 30
+                              ? 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/30'
+                              : 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/30'
+                          }`}>
+                            {Number(sub.similarity_score).toFixed(0)}%
+                          </span>
+                        )}
                       </td>
                       <td className="py-4 px-3">
                         <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium border bg-muted text-foreground border-border">
@@ -520,7 +543,8 @@ export default function HodDashboard() {
       {compareUploadId && (
         <DuplicateCompareModal 
           uploadId={compareUploadId} 
-          onClose={() => setCompareUploadId(null)} 
+          onClose={() => { setCompareUploadId(null); fetchAllData(); }}
+          onUpdated={fetchAllData}
         />
       )}
     </div>

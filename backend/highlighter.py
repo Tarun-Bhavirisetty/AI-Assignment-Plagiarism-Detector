@@ -186,14 +186,14 @@ def annotate_pdf_with_evidence(
     for page_idx, page in enumerate(doc):
         page_num = page_idx + 1
 
-        # Collect items specifically on this page or without strict page restrictions
+        # Collect items specifically on this page (only fall back when page metadata is missing)
+        page_key = "uploaded_page" if target_type == "uploaded" else "reference_page"
         page_items = [
             e for e in evidence_records
-            if (e.get("uploaded_page" if target_type == "uploaded" else "reference_page") == page_num)
+            if e.get(page_key) == page_num or e.get(page_key) is None
         ]
 
-        # If no page-scoped items, fall back to all items (handles single-page or unpaginated evidence)
-        candidates = page_items if page_items else evidence_records
+        candidates = page_items
 
         for ev in candidates:
             color_name = ev.get("color", "red")

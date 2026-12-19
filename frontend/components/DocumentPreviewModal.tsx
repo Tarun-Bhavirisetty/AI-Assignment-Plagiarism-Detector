@@ -4,15 +4,44 @@ import api from '@/lib/api';
 
 export default function DocumentPreviewModal({ upload, onClose }: { upload: any; onClose: () => void }) {
   const [pdfUrl, setPdfUrl] = useState<string | null>(null);
+  const [previewText, setPreviewText] = useState<string | null>(null);
+  const [previewError, setPreviewError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (upload?.file_type === 'application/pdf') {
+    let activeUrl: string | null = null;
+    let cancelled = false;
+    setPdfUrl(null);
+    setPreviewText(upload?.extracted_text || null);
+    setPreviewError(null);
+
+    if (!upload?.id) return;
+
+    const isPdf = upload.file_type === 'application/pdf' || upload.file_name?.toLowerCase().endsWith('.pdf');
+    if (isPdf) {
       api.get(`/admin/download/${upload.id}`, { responseType: 'blob' })
         .then(res => {
-          setPdfUrl(URL.createObjectURL(new Blob([res.data], { type: 'application/pdf' })));
+          if (cancelled) return;
+          activeUrl = URL.createObjectURL(new Blob([res.data], { type: 'application/pdf' }));
+          setPdfUrl(activeUrl);
         })
-        .catch(err => console.error("Failed to load PDF", err));
+        .catch(err => {
+          if (cancelled) return;
+          setPreviewError(err?.response?.data?.detail || "Failed to load PDF preview.");
+        });
+    } else if (!upload.extracted_text) {
+      api.get(`/admin/uploads/${upload.id}/text`)
+        .then(res => {
+          if (!cancelled) setPreviewText(res.data?.extracted_text || "");
+        })
+        .catch(err => {
+          if (!cancelled) setPreviewError(err?.response?.data?.detail || "Failed to load document text preview.");
+        });
     }
+
+    return () => {
+      cancelled = true;
+      if (activeUrl) URL.revokeObjectURL(activeUrl);
+    };
   }, [upload]);
 
   const handleDownload = async () => {
@@ -25,9 +54,9 @@ export default function DocumentPreviewModal({ upload, onClose }: { upload: any;
       document.body.appendChild(link);
       link.click();
       if (link.parentNode) link.parentNode.removeChild(link);
-    } catch (err) {
-      console.error('Download failed', err);
-      alert('Failed to download file');
+      setTimeout(() => window.URL.revokeObjectURL(url), 1000);
+    } catch (err: any) {
+      alert(err?.response?.data?.detail || 'Failed to download file');
     }
   };
 
@@ -78,18 +107,27 @@ export default function DocumentPreviewModal({ upload, onClose }: { upload: any;
 
         {/* Document Content */}
         <div className="flex-1 overflow-hidden bg-background relative">
-          {upload.file_type === 'application/pdf' && pdfUrl ? (
-            <iframe 
-              src={pdfUrl} 
-              className="w-full h-full border-none bg-white" 
+          {previewError ? (
+            <div className="h-full flex flex-col items-center justify-center text-destructive p-6 text-center">
+              <FileText className="w-12 h-12 mb-3 opacity-40" />
+              <p className="font-semibold text-sm">{previewError}</p>
+            </div>
+          ) : (upload.file_type === 'application/pdf' || upload.file_name?.toLowerCase().endsWith('.pdf')) && pdfUrl ? (
+            <iframe
+              src={pdfUrl}
+              className="w-full h-full border-none bg-white"
               title="PDF Preview"
             />
+          ) : (upload.file_type === 'application/pdf' || upload.file_name?.toLowerCase().endsWith('.pdf')) ? (
+            <div className="h-full flex items-center justify-center text-muted-foreground text-sm">
+              Loading PDF preview...
+            </div>
           ) : (
             <div className="h-full overflow-y-auto p-6">
               <div className="bg-muted/30 border border-border rounded-xl p-6 min-h-full">
-                {upload.extracted_text ? (
+                {previewText ? (
                   <pre className="text-sm text-foreground whitespace-pre-wrap font-sans leading-relaxed">
-                    {upload.extracted_text}
+                    {previewText}
                   </pre>
                 ) : (
                   <div className="h-full flex flex-col items-center justify-center text-muted-foreground mt-20">

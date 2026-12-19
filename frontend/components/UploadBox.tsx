@@ -12,17 +12,32 @@ export default function UploadBox() {
   const [sections, setSections] = useState<any[]>([]);
   const [sectionName, setSectionName] = useState('');
   const [assignmentTitle, setAssignmentTitle] = useState('');
+  const [userSection, setUserSection] = useState<string>('');
+  const [isStudent, setIsStudent] = useState(false);
 
   useEffect(() => {
-    const fetchSections = async () => {
+    const loadInitial = async () => {
       try {
-        const res = await api.get('/sections');
-        setSections(res.data);
+        const [secRes, profRes] = await Promise.all([
+          api.get('/sections'),
+          api.get('/profile').catch(() => null),
+        ]);
+        setSections(secRes.data || []);
+        if (profRes?.data) {
+          const role = (profRes.data.role || '').toLowerCase();
+          if (role === 'student' || role === 'user') {
+            setIsStudent(true);
+            if (profRes.data.section_name) {
+              setUserSection(profRes.data.section_name);
+              setSectionName(profRes.data.section_name);
+            }
+          }
+        }
       } catch (err) {
         console.error("Failed to load sections", err);
       }
     };
-    fetchSections();
+    loadInitial();
   }, []);
 
   const handleDrag = useCallback((e: React.DragEvent) => {
@@ -99,8 +114,11 @@ export default function UploadBox() {
             value={sectionName}
             onChange={(e) => setSectionName(e.target.value)}
             className="w-full px-4 py-2.5 rounded-xl bg-card border border-border text-xs text-foreground focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none transition-all shadow-sm"
-            disabled={uploading || !!result}
+            disabled={uploading || !!result || (isStudent && !!userSection)}
           />
+          {isStudent && userSection && (
+            <p className="text-[10px] text-muted-foreground mt-1">Using your registered section ({userSection}).</p>
+          )}
           <datalist id="section-options">
             {sections.map(s => <option key={s.id} value={s.name} />)}
           </datalist>
@@ -181,15 +199,27 @@ export default function UploadBox() {
               Upload Analysis Results
             </h4>
             
-            <div className="p-4 rounded-xl border mb-6 border-emerald-500/30 bg-emerald-500/10 flex items-start">
-              <CheckCircle2 className="w-6 h-6 text-emerald-600 dark:text-emerald-400 mr-3 mt-0.5 shrink-0" />
-              <div>
-                <h3 className="text-sm font-bold text-emerald-700 dark:text-emerald-300 mb-0.5">Upload & Indexing Successful</h3>
-                <p className="text-muted-foreground text-xs leading-relaxed">
-                  Your submission has been securely ingested, hashed, and indexed into the ChromaDB vector database.
-                </p>
+            {result.analysis_status === "Analysis Failed" || result.analysis_warning ? (
+              <div className="p-4 rounded-xl border mb-6 border-amber-500/30 bg-amber-500/10 flex items-start">
+                <AlertTriangle className="w-6 h-6 text-amber-600 dark:text-amber-400 mr-3 mt-0.5 shrink-0" />
+                <div>
+                  <h3 className="text-sm font-bold text-amber-700 dark:text-amber-300 mb-0.5">Submission Saved — Analysis Pending Retry</h3>
+                  <p className="text-muted-foreground text-xs leading-relaxed">
+                    {result.analysis_warning || "Your file has been saved securely as Submitted, but automated processing requires retry by an administrator."}
+                  </p>
+                </div>
               </div>
-            </div>
+            ) : (
+              <div className="p-4 rounded-xl border mb-6 border-emerald-500/30 bg-emerald-500/10 flex items-start">
+                <CheckCircle2 className="w-6 h-6 text-emerald-600 dark:text-emerald-400 mr-3 mt-0.5 shrink-0" />
+                <div>
+                  <h3 className="text-sm font-bold text-emerald-700 dark:text-emerald-300 mb-0.5">Upload &amp; Submission Successful</h3>
+                  <p className="text-muted-foreground text-xs leading-relaxed">
+                    Your submission has been securely saved and recorded under your account.
+                  </p>
+                </div>
+              </div>
+            )}
 
             <h4 className="text-xs font-bold uppercase tracking-wider text-muted-foreground mb-3 border-b border-border pb-1.5">
               Extracted Document Metadata
@@ -211,7 +241,7 @@ export default function UploadBox() {
                  onClick={() => {
                    setResult(null);
                    setFile(null);
-                   setSectionName('');
+                   setSectionName(isStudent && userSection ? userSection : '');
                    setAssignmentTitle('');
                  }}
                  className="px-4 py-2 bg-muted hover:bg-muted/80 text-foreground text-xs font-bold rounded-xl border border-border transition-colors shadow-sm"

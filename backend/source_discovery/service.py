@@ -75,22 +75,23 @@ def run_source_discovery(upload_id: int, db: Session, force_refresh: bool = Fals
                 "results": _serialize_results(results),
             }
 
-    # If a job is already running, return its status
-    running = (
-        db.query(models.OnlineSourceJob)
-        .filter(
-            models.OnlineSourceJob.upload_id == upload_id,
-            models.OnlineSourceJob.status.in_(["pending", "processing"]),
+    # If a job is already running (unless force_refresh recovers a stuck job), return its status
+    if not force_refresh:
+        running = (
+            db.query(models.OnlineSourceJob)
+            .filter(
+                models.OnlineSourceJob.upload_id == upload_id,
+                models.OnlineSourceJob.status.in_(["pending", "processing"]),
+            )
+            .first()
         )
-        .first()
-    )
-    if running:
-        return {
-            "status": running.status,
-            "job_id": running.id,
-            "message": "Analysis in progress",
-            "results": [],
-        }
+        if running:
+            return {
+                "status": running.status,
+                "job_id": running.id,
+                "message": "Analysis in progress",
+                "results": [],
+            }
 
     # Create new job
     job = models.OnlineSourceJob(upload_id=upload_id, status="processing")

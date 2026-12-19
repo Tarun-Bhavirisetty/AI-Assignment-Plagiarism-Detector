@@ -1,11 +1,14 @@
 import os
+import logging
 import smtplib
 import secrets
 import hashlib
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from dotenv import load_dotenv
+
+logger = logging.getLogger(__name__)
 
 # Ensure environment variables are loaded from backend/.env and project root .env
 def load_env_files():
@@ -129,7 +132,7 @@ def generate_verification_token() -> tuple[str, str, datetime]:
     cfg = get_smtp_config()
     raw_token = secrets.token_urlsafe(32)
     token_hash = hashlib.sha256(raw_token.encode()).hexdigest()
-    expires_at = datetime.utcnow() + timedelta(hours=cfg["expire_hours"])
+    expires_at = datetime.now(timezone.utc) + timedelta(hours=cfg["expire_hours"])
     return raw_token, token_hash, expires_at
 
 def hash_token(raw_token: str) -> str:
@@ -280,13 +283,21 @@ def send_email(to_email: str, subject: str, html_body: str) -> dict:
         part = MIMEText(html_body, "html")
         msg.attach(part)
 
-        with smtplib.SMTP(cfg["host"], cfg["port"], timeout=10) as server:
+        if cfg["port"] == 465:
+            server = smtplib.SMTP_SSL(cfg["host"], cfg["port"], timeout=10)
+        else:
+            server = smtplib.SMTP(cfg["host"], cfg["port"], timeout=10)
             server.ehlo()
-            if cfg["use_tls"]:
-                server.starttls()
-                server.ehlo()
+            server.starttls()
+            server.ehlo()
+        try:
             server.login(cfg["user"], cfg["password"])
             server.sendmail(cfg["from_email"], [to_email], msg.as_string())
+        finally:
+            try:
+                server.quit()
+            except Exception:
+                pass
 
         return {"sent": True}
     except Exception as e:
