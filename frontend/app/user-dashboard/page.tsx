@@ -17,6 +17,7 @@ import {
   AlertCircle,
   AlertTriangle,
   ArrowRight,
+  RefreshCw,
 } from "lucide-react";
 import Link from "next/link";
 import { DeadlineCountdown } from "@/components/DeadlineCountdown";
@@ -71,6 +72,26 @@ export default function UserDashboard() {
     }
   }, [router]);
 
+  // Keep Student Portal synchronized when returning from another tab/window
+  useEffect(() => {
+    const onFocus = () => {
+      if (localStorage.getItem("token")) {
+        fetchUserData();
+      }
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "visible" && localStorage.getItem("token")) {
+        fetchUserData();
+      }
+    };
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, []);
+
   if (loading) {
     return (
       <div className="min-h-[calc(100vh-4rem)] flex items-center justify-center">
@@ -79,10 +100,11 @@ export default function UserDashboard() {
     );
   }
 
-  const evaluatedCount = uploads.filter(
-    (u) => u.evaluation_status === "Evaluation Completed" && u.marks !== null && u.marks !== undefined
+  const latestUploads = uploads.filter((u) => u.is_latest_version !== false);
+  const evaluatedCount = latestUploads.filter(
+    (u) => u.evaluation_status === "Evaluation Completed"
   ).length;
-  const pendingCount = uploads.length - evaluatedCount;
+  const pendingCount = latestUploads.length - evaluatedCount;
 
   return (
     <div className="container mx-auto px-4 py-8 max-w-6xl space-y-8">
@@ -99,6 +121,15 @@ export default function UserDashboard() {
           </p>
         </div>
         <div className="flex items-center space-x-3">
+          <button
+            type="button"
+            onClick={() => fetchUserData()}
+            className="px-3 py-2 bg-muted hover:bg-muted/80 text-foreground border border-border text-xs font-semibold rounded-xl transition flex items-center gap-1.5"
+            title="Refresh latest assignment & evaluation status"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            <span>Refresh</span>
+          </button>
           <Link
             href="/upload"
             className="px-4 py-2 bg-primary text-primary-foreground text-xs sm:text-sm font-bold rounded-xl hover:bg-primary/90 transition-all shadow-md flex items-center gap-2"
@@ -198,18 +229,26 @@ export default function UserDashboard() {
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {assignments.map((assign) => {
-              // Match strictly by assignment_id (never fuzzy title — avoids colliding duplicate titles)
+              // Match strictly by assignment_id and prefer latest version
               const matchingUpload =
+                uploads.find(
+                  (u) =>
+                    u.assignment_id &&
+                    Number(u.assignment_id) === Number(assign.id) &&
+                    u.is_latest_version !== false
+                ) ||
                 uploads.find((u) => u.assignment_id && Number(u.assignment_id) === Number(assign.id)) ||
                 (assign as any).my_submission;
 
               const isSubmitted = !!matchingUpload || !!assign.is_submitted;
               const analysisStatus = matchingUpload?.analysis_status || assign.analysis_status || (isSubmitted ? "Completed" : "Not Submitted");
               const evalStatus = matchingUpload?.evaluation_status || assign.evaluation_status || "Pending Evaluation";
-              const isEvaluated =
+              const isEvaluated = isSubmitted && evalStatus === "Evaluation Completed";
+              const isResubmittedPending =
                 isSubmitted &&
-                (evalStatus === "Evaluation Completed" ||
-                  (matchingUpload?.marks !== null && matchingUpload?.marks !== undefined && evalStatus === "Evaluation Completed"));
+                !isEvaluated &&
+                (matchingUpload?.version || 1) > 1 &&
+                evalStatus === "Pending Evaluation";
               const isRevisionRequested =
                 evalStatus === "Resubmission Requested" ||
                 assign.submission_status === "Resubmission Requested" ||
@@ -278,16 +317,29 @@ export default function UserDashboard() {
                             <AlertCircle className="w-3.5 h-3.5" />
                             <span>Resubmission Requested</span>
                           </span>
+                        ) : isEvaluated ? (
+                          <span className="px-2.5 py-1 rounded-full text-xs font-semibold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 inline-flex items-center gap-1">
+                            <Award className="w-3.5 h-3.5" />
+                            <span>Evaluated</span>
+                          </span>
                         ) : isSubmitted ? (
                           <span
                             className={`px-2.5 py-1 rounded-full text-xs font-semibold inline-flex items-center gap-1 border ${
                               matchingUpload?.is_late || assign.is_late
                                 ? "bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20"
-                                : "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20"
+                                : "bg-blue-500/10 text-blue-600 dark:text-blue-400 border-blue-500/20"
                             }`}
                           >
                             <CheckCircle className="w-3.5 h-3.5" />
-                            <span>{matchingUpload?.is_late || assign.is_late ? "Submitted Late" : "Submitted"}</span>
+                            <span>
+                              {isResubmittedPending
+                                ? "Resubmitted — Pending Evaluation"
+                                : matchingUpload?.is_late || assign.is_late
+                                ? "Submitted Late — Pending Evaluation"
+                                : evalStatus === "Under Review"
+                                ? "Under Review"
+                                : "Submitted — Pending Evaluation"}
+                            </span>
                           </span>
                         ) : isDeactivated ? (
                           <span className="px-2.5 py-1 rounded-full text-xs font-semibold bg-slate-500/15 text-slate-600 dark:text-slate-300 border border-slate-500/30 inline-flex items-center gap-1">
@@ -400,28 +452,41 @@ export default function UserDashboard() {
                     ) : isSubmitted ? (
                       <div className="flex items-center gap-2">
                         {isEvaluated ? (
-                          <div className="flex items-center gap-1.5">
-                            <span className="font-extrabold text-emerald-600 dark:text-emerald-400 font-mono">
-                              {matchingUpload?.marks ?? (assign as any).marks_awarded} / {matchingUpload?.max_marks || assign.max_marks}
-                            </span>
-                            {(matchingUpload?.comments || matchingUpload?.evaluation_comments || (assign as any).evaluation_feedback) && (
-                              <button
-                                onClick={() => setSelectedFeedback(matchingUpload || {
-                                  marks: (assign as any).marks_awarded,
-                                  max_marks: assign.max_marks,
-                                  comments: (assign as any).evaluation_feedback,
-                                  decision: (assign as any).evaluation_decision,
-                                  assignment_title: assign.title
-                                })}
-                                className="px-2 py-1 text-[11px] rounded-lg bg-primary/10 text-primary hover:bg-primary/20 transition font-semibold"
-                              >
-                                Feedback
-                              </button>
+                          <div className="flex flex-col items-end gap-0.5">
+                            <div className="flex items-center gap-1.5">
+                              <span className="font-extrabold text-emerald-600 dark:text-emerald-400 font-mono">
+                                {matchingUpload?.marks !== null && matchingUpload?.marks !== undefined
+                                  ? `${matchingUpload.marks} / ${matchingUpload?.max_marks || assign.max_marks}`
+                                  : (assign as any).marks_awarded !== null && (assign as any).marks_awarded !== undefined
+                                  ? `${(assign as any).marks_awarded} / ${assign.max_marks}`
+                                  : "Evaluated"}
+                              </span>
+                              {(matchingUpload?.comments || matchingUpload?.evaluation_comments || (assign as any).evaluation_feedback || matchingUpload?.decision || (assign as any).evaluation_decision) && (
+                                <button
+                                  onClick={() => setSelectedFeedback(matchingUpload || {
+                                    marks: (assign as any).marks_awarded,
+                                    max_marks: assign.max_marks,
+                                    comments: (assign as any).evaluation_feedback,
+                                    decision: (assign as any).evaluation_decision,
+                                    evaluator_name: (assign as any).evaluator_name,
+                                    evaluated_at: (assign as any).evaluated_at,
+                                    assignment_title: assign.title
+                                  })}
+                                  className="px-2 py-1 text-[11px] rounded-lg bg-primary/10 text-primary hover:bg-primary/20 transition font-semibold"
+                                >
+                                  Feedback
+                                </button>
+                              )}
+                            </div>
+                            {(matchingUpload?.evaluated_at || (assign as any).evaluated_at) && (
+                              <span className="text-[10px] text-muted-foreground font-mono">
+                                {matchingUpload?.evaluated_at || (assign as any).evaluated_at}
+                              </span>
                             )}
                           </div>
                         ) : (
                           <span className="text-muted-foreground text-[11px] italic">
-                            {evalStatus && evalStatus !== "Pending Evaluation" ? evalStatus : "Awaiting Evaluation"}
+                            {evalStatus && evalStatus !== "Pending Evaluation" ? evalStatus : "Pending Evaluation"}
                           </span>
                         )}
                       </div>
@@ -530,28 +595,38 @@ export default function UserDashboard() {
                             : "bg-yellow-500/10 text-yellow-600 dark:text-yellow-400 border-yellow-500/30"
                         }`}
                       >
-                        {file.evaluation_status && file.evaluation_status !== "Submitted"
+                        {file.evaluation_status === "Evaluation Completed"
+                          ? "Evaluated"
+                          : file.evaluation_status && file.evaluation_status !== "Submitted"
                           ? file.evaluation_status
                           : "Pending Evaluation"}
                       </span>
+                      {file.evaluated_at && file.evaluation_status === "Evaluation Completed" && (
+                        <div className="text-[10px] text-muted-foreground font-mono mt-0.5">{file.evaluated_at}</div>
+                      )}
                     </td>
                     <td className="py-4 px-3 text-sm">
                       {file.evaluation_status === "Evaluation Completed" &&
                       file.marks !== null &&
                       file.marks !== undefined ? (
-                        <span className="font-extrabold text-emerald-600 dark:text-emerald-400">
-                          {file.marks} / {file.max_marks || 100}
-                        </span>
+                        <div>
+                          <span className="font-extrabold text-emerald-600 dark:text-emerald-400">
+                            {file.marks} / {file.max_marks || 100}
+                          </span>
+                          {file.evaluator_name && (
+                            <div className="text-[10px] text-muted-foreground">by {file.evaluator_name}</div>
+                          )}
+                        </div>
+                      ) : file.evaluation_status === "Evaluation Completed" ? (
+                        <span className="text-emerald-600 dark:text-emerald-400 text-xs font-semibold">Reviewed</span>
                       ) : file.evaluation_status === "Under Review" ? (
                         <span className="text-blue-500 text-xs italic font-medium">Under review</span>
                       ) : (
-                        <span className="text-muted-foreground text-xs italic">Not yet evaluated</span>
+                        <span className="text-muted-foreground text-xs italic">Pending Evaluation</span>
                       )}
                     </td>
                     <td className="py-4 pl-3 text-right">
-                      {(file.evaluation_status === "Evaluation Completed" ||
-                        file.evaluation_status === "Resubmission Requested" ||
-                        file.evaluation_status === "Requires Further Review") &&
+                      {file.evaluation_status !== "Pending Evaluation" &&
                       (file.comments || file.decision) ? (
                         <button
                           onClick={() => setSelectedFeedback(file)}
@@ -612,7 +687,14 @@ export default function UserDashboard() {
                 {selectedFeedback.comments || "No written comments provided."}
               </p>
             </div>
-            {selectedFeedback.marks !== null && (
+            {(selectedFeedback.evaluator_name || selectedFeedback.evaluated_at) && (
+              <p className="text-[11px] text-muted-foreground">
+                {selectedFeedback.evaluator_name ? <>Evaluated by <strong className="text-foreground">{selectedFeedback.evaluator_name}</strong></> : null}
+                {selectedFeedback.evaluator_name && selectedFeedback.evaluated_at ? " · " : ""}
+                {selectedFeedback.evaluated_at ? <span className="font-mono">{selectedFeedback.evaluated_at}</span> : null}
+              </p>
+            )}
+            {selectedFeedback.marks !== null && selectedFeedback.marks !== undefined && (
               <div className="flex justify-between items-center text-sm pt-2 border-t border-border">
                 <span className="text-muted-foreground font-medium">Marks Awarded:</span>
                 <span className="font-black text-emerald-600 dark:text-emerald-400 text-lg">

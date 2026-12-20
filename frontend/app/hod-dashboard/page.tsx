@@ -251,11 +251,15 @@ export default function HodDashboard() {
                             </div>
                           </td>
                           <td className="py-4 pl-3 text-right">
-                            <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-bold border ${
-                              sec.average_similarity >= 80 ? 'bg-red-500/10 text-red-600 dark:text-red-400 border-red-500/30' : 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/30'
-                            }`}>
-                              {sec.average_similarity}%
-                            </span>
+                            {sec.average_similarity !== null && sec.average_similarity !== undefined ? (
+                              <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-bold border ${
+                                sec.average_similarity >= 80 ? 'bg-red-500/10 text-red-600 dark:text-red-400 border-red-500/30' : 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/30'
+                              }`}>
+                                {sec.average_similarity}%
+                              </span>
+                            ) : (
+                              <span className="text-xs text-muted-foreground italic">N/A</span>
+                            )}
                           </td>
                         </tr>
                       );
@@ -300,7 +304,10 @@ export default function HodDashboard() {
                       <tr key={ev.evaluator_id} className="border-b border-border/50 last:border-0 hover:bg-muted/40 transition-colors">
                         <td className="py-4 pr-4">
                           <div className="font-bold text-foreground text-sm">{ev.evaluator_name}</div>
-                          <div className="text-xs text-muted-foreground">{ev.evaluator_email}</div>
+                          <div className="text-xs text-muted-foreground">
+                            {ev.evaluator_email}
+                            {typeof ev.owned_assignments_count === 'number' ? ` · ${ev.owned_assignments_count} owned assignment(s)` : ''}
+                          </div>
                         </td>
                         <td className="py-4 px-3 text-xs">
                           {ev.assigned_sections?.length > 0 ? (
@@ -505,13 +512,29 @@ export default function HodDashboard() {
                         )}
                       </td>
                       <td className="py-4 px-3">
-                        <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium border bg-muted text-foreground border-border">
-                          {sub.evaluation_status}
+                        <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold border whitespace-nowrap ${
+                          sub.evaluation_status === 'Evaluation Completed'
+                            ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/30'
+                            : sub.evaluation_status === 'Resubmission Requested'
+                            ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30'
+                            : sub.evaluation_status === 'Under Review'
+                            ? 'bg-blue-500/10 text-blue-600 dark:text-blue-400 border-blue-500/30'
+                            : 'bg-yellow-500/10 text-yellow-600 dark:text-yellow-400 border-yellow-500/30'
+                        }`}>
+                          {sub.evaluation_status === 'Evaluation Completed' ? 'Evaluated' : (sub.evaluation_status || 'Pending Evaluation')}
                         </span>
+                        {sub.evaluated_at && sub.evaluation_status === 'Evaluation Completed' && (
+                          <div className="text-[10px] text-muted-foreground font-mono mt-0.5">{sub.evaluated_at}</div>
+                        )}
                       </td>
-                      <td className="py-4 px-3 text-sm">
+                      <td className="py-4 px-3 text-sm whitespace-nowrap">
                         {sub.marks !== null && sub.marks !== undefined ? (
-                          <span className="font-bold text-emerald-600 dark:text-emerald-400">{sub.marks}</span>
+                          <div>
+                            <span className="font-bold text-emerald-600 dark:text-emerald-400">{sub.marks} / {sub.max_marks || 100}</span>
+                            {sub.evaluator_name && (
+                              <div className="text-[10px] text-muted-foreground">by {sub.evaluator_name}</div>
+                            )}
+                          </div>
                         ) : (
                           <span className="text-muted-foreground text-xs">—</span>
                         )}

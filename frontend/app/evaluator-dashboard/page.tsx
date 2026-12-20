@@ -216,9 +216,9 @@ export default function EvaluatorDashboard() {
     dateTo,
   ]);
 
-  const refreshAll = useCallback(() => {
-    fetchOverview();
-    fetchSubmissionsPage();
+  const refreshAll = useCallback(async () => {
+    setRefreshAssignmentsTrigger((prev) => prev + 1);
+    await Promise.all([fetchOverview(), fetchSubmissionsPage()]);
   }, [fetchOverview, fetchSubmissionsPage]);
 
   useEffect(() => {
@@ -303,7 +303,11 @@ export default function EvaluatorDashboard() {
       if (res.data) {
         if (res.data.marks !== null && res.data.marks !== undefined) setMarks(String(res.data.marks));
         if (res.data.max_marks !== null && res.data.max_marks !== undefined) setMaxMarks(Number(res.data.max_marks));
-        if (res.data.status) setEvalStatus(res.data.status);
+        if (res.data.status && res.data.status !== "Pending Evaluation" && res.data.status !== "Ready for Review") {
+          setEvalStatus(res.data.status);
+        } else {
+          setEvalStatus("Evaluation Completed");
+        }
         if (res.data.decision) setDecision(res.data.decision);
         if (res.data.comments) setComments(res.data.comments);
         if (res.data.can_evaluate === false) {
@@ -317,7 +321,7 @@ export default function EvaluatorDashboard() {
 
   const handleSaveEvaluation = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!gradingUpload) return;
+    if (!gradingUpload || savingEval) return;
     setEvalError("");
     setEvalSuccess("");
 
@@ -334,20 +338,25 @@ export default function EvaluatorDashboard() {
       }
     }
 
+    const nextStatus =
+      parsedMarks !== null && (evalStatus === "Pending Evaluation" || evalStatus === "Ready for Review")
+        ? decision === "Needs Revision"
+          ? "Resubmission Requested"
+          : "Evaluation Completed"
+        : evalStatus;
+
     setSavingEval(true);
     try {
       await api.post(`/evaluations/${gradingUpload.id}`, {
         marks: parsedMarks,
         max_marks: maxMarks,
-        status: evalStatus,
+        status: nextStatus,
         decision,
         comments,
       });
-      setEvalSuccess("Evaluation saved successfully!");
-      refreshAll();
-      setTimeout(() => {
-        setGradingUpload(null);
-      }, 900);
+      await refreshAll();
+      setEvalSuccess("Evaluation saved and synchronized across all portals.");
+      setGradingUpload(null);
     } catch (err: any) {
       setEvalError(err.response?.data?.detail || "Failed to save evaluation.");
     } finally {
@@ -365,10 +374,11 @@ export default function EvaluatorDashboard() {
     );
   }, [allAuthorizedSubs]);
 
-  // Authorized section-wise analytics breakdown
+  // Authorized section-wise analytics breakdown (latest version per student-assignment)
   const sectionAnalytics = useMemo(() => {
+    const latestSubs = allAuthorizedSubs.filter((s) => s.is_latest_version !== false);
     return assignedSections.map((sec: any) => {
-      const subs = allAuthorizedSubs.filter((s) => s.section_name === sec.name);
+      const subs = latestSubs.filter((s) => s.section_name === sec.name);
       const completed = subs.filter((s) => s.evaluation_status === "Evaluation Completed").length;
       const pending = subs.length - completed;
       const flagged = subs.filter(
@@ -466,12 +476,14 @@ export default function EvaluatorDashboard() {
         : evalSt === "Requires Further Review"
         ? "bg-red-500/10 text-red-600 dark:text-red-400 border-red-500/30"
         : "bg-yellow-500/10 text-yellow-600 dark:text-yellow-400 border-yellow-500/30";
+    const subBase = (sub.version || 1) > 1 ? "Resubmitted" : "Submitted";
     const label =
-      evalSt === "Pending Evaluation"
-        ? "Submitted — Pending Evaluation"
+      sub.combined_status ||
+      (evalSt === "Pending Evaluation"
+        ? `${subBase} — Pending Evaluation`
         : evalSt === "Evaluation Completed"
-        ? "Submitted — Evaluated"
-        : `Submitted — ${evalSt}`;
+        ? `${subBase} — Evaluated`
+        : `${subBase} — ${evalSt}`);
     return (
       <div className="flex flex-col items-start gap-0.5">
         <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold border whitespace-nowrap ${cls}`}>
@@ -560,9 +572,16 @@ export default function EvaluatorDashboard() {
                   <td className="py-3.5 px-3">{renderStatusCell(sub)}</td>
                   <td className="py-3.5 px-3 whitespace-nowrap">
                     {sub.marks !== null && sub.marks !== undefined ? (
-                      <span className="font-extrabold text-emerald-600 dark:text-emerald-400 font-mono">
-                        {sub.marks} / {sub.max_marks || 100}
-                      </span>
+                      <div>
+                        <span className="font-extrabold text-emerald-600 dark:text-emerald-400 font-mono">
+                          {sub.marks} / {sub.max_marks || 100}
+                        </span>
+                        {sub.evaluated_at && (
+                          <div className="text-[10px] text-muted-foreground font-mono">{sub.evaluated_at}</div>
+                        )}
+                      </div>
+                    ) : sub.evaluation_status === "Evaluation Completed" ? (
+                      <span className="text-emerald-600 dark:text-emerald-400 font-semibold text-[11px]">Evaluated</span>
                     ) : (
                       <span className="text-muted-foreground italic text-[11px]">Ungraded</span>
                     )}
@@ -903,6 +922,16 @@ export default function EvaluatorDashboard() {
         <div className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-600 dark:text-rose-400 text-xs font-semibold flex items-center gap-2">
           <AlertTriangle className="w-4 h-4 shrink-0" />
           <span>{loadError}</span>
+        </div>
+      )}
+
+      {evalSuccess && !gradingUpload && (
+        <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-700 dark:text-emerald-300 text-xs font-semibold flex items-center justify-between gap-2">
+          <span className="flex items-center gap-2">
+            <CheckCircle className="w-4 h-4 shrink-0" />
+            {evalSuccess}
+          </span>
+          <button onClick={() => setEvalSuccess("")} className="underline text-[11px]">Dismiss</button>
         </div>
       )}
 
@@ -1261,7 +1290,13 @@ export default function EvaluatorDashboard() {
                     placeholder={`0 – ${maxMarks}`}
                     className="w-full px-3 py-2 bg-muted/40 border border-border rounded-xl text-foreground font-bold focus:ring-2 focus:ring-primary/20 outline-none"
                     value={marks}
-                    onChange={(e) => setMarks(e.target.value)}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      setMarks(v);
+                      if (v.trim() !== "" && (evalStatus === "Pending Evaluation" || evalStatus === "Ready for Review")) {
+                        setEvalStatus("Evaluation Completed");
+                      }
+                    }}
                   />
                 </div>
                 <div>
@@ -1286,11 +1321,11 @@ export default function EvaluatorDashboard() {
                   value={evalStatus}
                   onChange={(e) => setEvalStatus(e.target.value)}
                 >
-                  <option value="Pending Evaluation">Pending Evaluation</option>
+                  <option value="Evaluation Completed">Evaluated (Evaluation Completed)</option>
                   <option value="Under Review">Under Review</option>
-                  <option value="Evaluation Completed">Evaluation Completed (Evaluated)</option>
                   <option value="Resubmission Requested">Resubmission Requested</option>
                   <option value="Requires Further Review">Requires Further Review</option>
+                  <option value="Pending Evaluation">Pending Evaluation</option>
                 </select>
               </div>
 

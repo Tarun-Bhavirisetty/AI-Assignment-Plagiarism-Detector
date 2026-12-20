@@ -113,6 +113,35 @@ def ensure_schema_migrations(db):
         db.rollback()
         logger.warning(f"Assignment timezone migration skipped: {e}")
 
+    # One-time safe sync for evaluation records where marks were saved while status stayed Pending Evaluation
+    try:
+        sync_flag = db.query(models.DetectionConfiguration).filter(
+            models.DetectionConfiguration.key == "evaluations_marks_status_sync_v1"
+        ).first()
+        if not sync_flag:
+            stuck_evals = (
+                db.query(models.Evaluation)
+                .filter(
+                    models.Evaluation.marks != None,
+                    models.Evaluation.status.in_(["Pending Evaluation", "Submitted", "Ready for Review"]),
+                )
+                .all()
+            )
+            repaired_ids = []
+            for ev in stuck_evals:
+                ev.status = "Resubmission Requested" if ev.decision == "Needs Revision" else "Evaluation Completed"
+                repaired_ids.append(ev.id)
+            db.add(models.DetectionConfiguration(
+                key="evaluations_marks_status_sync_v1",
+                value_string=f"{datetime.now(timezone.utc).isoformat()}|repaired={repaired_ids}",
+            ))
+            db.commit()
+            if repaired_ids:
+                logger.info(f"Migration: synchronized evaluation status for IDs {repaired_ids}")
+    except Exception as e:
+        db.rollback()
+        logger.warning(f"Evaluation status sync migration skipped: {e}")
+
 
 app = FastAPI(
     title="MetaGuard API",

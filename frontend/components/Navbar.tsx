@@ -17,7 +17,8 @@ export default function Navbar() {
   useEffect(() => {
     const syncAuth = () => {
       const token = localStorage.getItem("token");
-      const userRole = localStorage.getItem("role");
+      const rawRole = localStorage.getItem("role");
+      const userRole = rawRole === "user" ? "student" : rawRole;
       const userJson = localStorage.getItem("user");
       if (token) {
         setIsAuthenticated(true);

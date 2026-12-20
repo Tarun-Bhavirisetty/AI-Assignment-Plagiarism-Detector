@@ -221,6 +221,37 @@ def get_authoritative_analysis_status(upload: models.Upload) -> str:
     return "Pending Analysis"
 
 
+VALID_EVALUATION_STATUSES = {
+    "Pending Evaluation",
+    "Ready for Review",
+    "Under Review",
+    "Evaluation Completed",
+    "Resubmission Requested",
+    "Requires Further Review",
+}
+
+
+def normalize_evaluation_status(raw_status: Optional[str]) -> str:
+    """Normalize display aliases to canonical stored evaluation status."""
+    s = (raw_status or "").strip()
+    alias_map = {
+        "": "Pending Evaluation",
+        "pending": "Pending Evaluation",
+        "submitted": "Pending Evaluation",
+        "pending evaluation": "Pending Evaluation",
+        "ready for review": "Ready for Review",
+        "under review": "Under Review",
+        "evaluation in progress": "Under Review",
+        "evaluated": "Evaluation Completed",
+        "completed": "Evaluation Completed",
+        "re-evaluated": "Evaluation Completed",
+        "evaluation completed": "Evaluation Completed",
+        "resubmission requested": "Resubmission Requested",
+        "requires further review": "Requires Further Review",
+    }
+    return alias_map.get(s.lower(), s)
+
+
 def derive_submission_statuses(upload: models.Upload, eval_record: Optional[models.Evaluation]) -> dict:
     """
     Separate the three orthogonal concepts:
@@ -941,12 +972,13 @@ def serialize_staff_submission(
     ref_owner = ref_obj.owner if ref_obj else None
 
     eval_st = statuses["evaluation_status"]
-    if eval_st == "Pending Evaluation":
-        combined_status = "Submitted — Pending Evaluation"
-    elif eval_st == "Evaluation Completed":
-        combined_status = "Submitted — Evaluated"
+    sub_base = "Resubmitted" if (u.version or 1) > 1 else "Submitted"
+    if eval_st == "Evaluation Completed":
+        combined_status = f"{sub_base} — Evaluated"
+    elif eval_st == "Pending Evaluation":
+        combined_status = f"{sub_base} — Pending Evaluation"
     else:
-        combined_status = f"Submitted — {eval_st}"
+        combined_status = f"{sub_base} — {eval_st}"
 
     dept_val = (
         (assign_obj.department if (assign_obj and assign_obj.department) else None)
@@ -1013,7 +1045,10 @@ def serialize_staff_submission(
         "max_marks": max_marks,
         "decision": eval_record.decision if eval_record else None,
         "comments": eval_record.comments if eval_record else None,
+        "evaluator_id": eval_record.evaluator_id if eval_record else None,
+        "evaluator_name": (eval_record.evaluator.name if (eval_record and getattr(eval_record, "evaluator", None)) else None),
         "evaluated_at": format_datetime_ist(eval_record.updated_at or eval_record.created_at) if (eval_record and (eval_record.updated_at or eval_record.created_at)) else None,
+        "evaluated_at_iso": to_utc_iso(eval_record.updated_at or eval_record.created_at) if (eval_record and (eval_record.updated_at or eval_record.created_at)) else None,
     }
 
 
@@ -2752,12 +2787,21 @@ def get_uploads(current_user: models.User = Depends(get_current_user), db: Sessi
         .all()
     )
     latest_ids = get_latest_version_ids(uploads)
+    upload_ids = [u.id for u in uploads]
+    eval_map = {
+        e.upload_id: e for e in db.query(models.Evaluation).filter(models.Evaluation.upload_id.in_(upload_ids)).all()
+    } if upload_ids else {}
+    evaluator_ids = {e.evaluator_id for e in eval_map.values() if e.evaluator_id}
+    evaluator_name_map = {
+        ev.id: ev.name for ev in db.query(models.User).filter(models.User.id.in_(list(evaluator_ids))).all()
+    } if evaluator_ids else {}
     result = []
     for u in uploads:
-        eval_record = db.query(models.Evaluation).filter(models.Evaluation.upload_id == u.id).first()
+        eval_record = eval_map.get(u.id)
         statuses = derive_submission_statuses(u, eval_record)
         assign_obj = u.assignment
         max_marks = eval_record.max_marks if (eval_record and eval_record.max_marks is not None) else (assign_obj.max_marks if assign_obj else 100.0)
+        ev_ts = (eval_record.updated_at or eval_record.created_at) if eval_record else None
         result.append({
             "id": u.id,
             "assignment_id": u.assignment_id,
@@ -2781,6 +2825,9 @@ def get_uploads(current_user: models.User = Depends(get_current_user), db: Sessi
             "max_marks": max_marks,
             "decision": eval_record.decision if eval_record else None,
             "comments": eval_record.comments if eval_record else None,
+            "evaluator_name": evaluator_name_map.get(eval_record.evaluator_id) if (eval_record and eval_record.evaluator_id) else None,
+            "evaluated_at": format_datetime_ist(ev_ts) if ev_ts else None,
+            "evaluated_at_iso": to_utc_iso(ev_ts) if ev_ts else None,
         })
     return result
 
@@ -3936,7 +3983,8 @@ def get_evaluator_submissions(
     flagged_total = 0
     unavailable_total = 0
     severity_dist = {"Exact (100%)": 0, "High (80-99%)": 0, "Moderate (30-79%)": 0, "Clean (<30%)": 0, "Pending/Failed": 0}
-    for item in serialized:
+    latest_serialized = [item for item in serialized if item.get("is_latest_version", True)]
+    for item in latest_serialized:
         if item["assignment_id"]:
             summary_assignments_map[item["assignment_id"]] = item["assignment_title"]
         ev_s = item["evaluation_status"]
@@ -4059,7 +4107,8 @@ def get_evaluator_submissions(
         "page_size": page_size,
         "total_pages": total_pages,
         "summary": {
-            "total": len(serialized),
+            "total": len(latest_serialized),
+            "total_all_versions": len(serialized),
             "pending": pending_total,
             "evaluated": evaluated_total,
             "resubmission_requested": resub_total,
@@ -4180,11 +4229,13 @@ def get_hod_analytics(current_user: models.User = Depends(require_roles("hod", "
             if st["similarity_status"] in ("Exact Duplicate", "Potential Match"):
                 high_similarity_count += 1
 
-    avg_similarity = round(sum(completed_scores) / len(completed_scores), 1) if completed_scores else 0.0
+    avg_similarity = round(sum(completed_scores) / len(completed_scores), 1) if completed_scores else None
 
     latest_upload_ids = [u.id for u in latest_uploads]
     evaluations = db.query(models.Evaluation).filter(models.Evaluation.upload_id.in_(latest_upload_ids)).all() if latest_upload_ids else []
+    eval_by_upload = {e.upload_id: e for e in evaluations}
     completed_evals = sum(1 for e in evaluations if e.status == "Evaluation Completed")
+    resub_evals = sum(1 for e in evaluations if e.status == "Resubmission Requested")
     pending_evals = max(0, total_submissions - completed_evals)
 
     section_stats = []
@@ -4198,7 +4249,7 @@ def get_hod_analytics(current_user: models.User = Depends(require_roles("hod", "
             st = derive_submission_statuses(u, None)
             if st["analysis_status"] == "Completed":
                 sec_scores.append(st["similarity_score"] or 0.0)
-        sec_avg_sim = round(sum(sec_scores) / len(sec_scores), 1) if sec_scores else 0.0
+        sec_avg_sim = round(sum(sec_scores) / len(sec_scores), 1) if sec_scores else None
         section_stats.append({
             "section_id": s.id,
             "section_name": s.name,
@@ -4212,18 +4263,25 @@ def get_hod_analytics(current_user: models.User = Depends(require_roles("hod", "
     evaluators = evaluators_query.all()
     evaluator_workload = []
     for ev in evaluators:
-        assigned_sec_names = get_evaluator_assigned_section_names(ev.id, db)
-        assigned_uploads = [u for u in latest_uploads if u.section_name in assigned_sec_names]
-        assigned_upload_ids = {u.id for u in assigned_uploads}
-        ev_evals = [e for e in evaluations if e.upload_id in assigned_upload_ids and e.status == "Evaluation Completed"]
+        owned_assigns = db.query(models.Assignment).filter(models.Assignment.creator_id == ev.id).all()
+        owned_assign_ids = {a.id for a in owned_assigns}
+        assigned_sec_names = sorted(set(get_evaluator_assigned_section_names(ev.id, db)) | {
+            s.section_name for a in owned_assigns for s in a.sections if s.section_name
+        })
+        # Strictly credit submissions from evaluator's OWNED assignments (matching strict ownership policy)
+        ev_uploads = [u for u in latest_uploads if u.assignment_id in owned_assign_ids]
+        ev_completed = sum(1 for u in ev_uploads if (eval_by_upload.get(u.id) and eval_by_upload[u.id].status == "Evaluation Completed"))
+        ev_resub = sum(1 for u in ev_uploads if (eval_by_upload.get(u.id) and eval_by_upload[u.id].status == "Resubmission Requested"))
         evaluator_workload.append({
             "evaluator_id": ev.id,
             "evaluator_name": ev.name,
             "evaluator_email": ev.email,
             "assigned_sections": assigned_sec_names,
-            "total_submissions": len(assigned_uploads),
-            "completed": len(ev_evals),
-            "pending": max(0, len(assigned_uploads) - len(ev_evals)),
+            "owned_assignments_count": len(owned_assign_ids),
+            "total_submissions": len(ev_uploads),
+            "completed": ev_completed,
+            "resubmission_requested": ev_resub,
+            "pending": max(0, len(ev_uploads) - ev_completed),
         })
 
     return {
@@ -4233,6 +4291,7 @@ def get_hod_analytics(current_user: models.User = Depends(require_roles("hod", "
         "total_sections": len(sections),
         "total_submissions": total_submissions,
         "completed_evaluations": completed_evals,
+        "resubmission_requested_count": resub_evals,
         "pending_evaluations": pending_evals,
         "average_similarity": avg_similarity,
         "high_similarity_count": high_similarity_count,
@@ -4259,7 +4318,11 @@ def get_hod_submissions(current_user: models.User = Depends(require_roles("hod",
     eval_map = {
         e.upload_id: e for e in db.query(models.Evaluation).filter(models.Evaluation.upload_id.in_([u.id for u in uploads])).all()
     } if uploads else {}
-    return [serialize_staff_submission(u, eval_map.get(u.id), latest_ids, viewer_user=current_user) for u in uploads]
+    ref_ids = {u.reference_upload_id for u in uploads if getattr(u, "reference_upload_id", None)}
+    ref_map = {
+        r.id: r for r in db.query(models.Upload).filter(models.Upload.id.in_(list(ref_ids))).all()
+    } if ref_ids else {}
+    return [serialize_staff_submission(u, eval_map.get(u.id), latest_ids, ref_map=ref_map, viewer_user=current_user) for u in uploads]
 
 
 # --- Academic Evaluation Workflow Endpoints ---
@@ -4309,6 +4372,7 @@ def get_evaluation(upload_id: int, current_user: models.User = Depends(get_curre
         "comments": eval_record.comments,
         "evaluator_name": evaluator.name if evaluator else "Staff Evaluator",
         "updated_at": format_datetime_ist(eval_record.updated_at or eval_record.created_at),
+        "updated_at_iso": to_utc_iso(eval_record.updated_at or eval_record.created_at),
         "can_evaluate": can_eval,
         "assignment_owner_id": owner_id,
         "is_assignment_owner": is_owner,
@@ -4336,45 +4400,67 @@ def submit_evaluation(upload_id: int, data: EvaluationSubmit, current_user: mode
             raise HTTPException(status_code=403, detail="Faculty cannot assign final marks. You may submit remarks and recommendations in comments.")
 
     default_max = upload.assignment.max_marks if (upload.assignment and upload.assignment.max_marks) else 100.0
-    max_m = data.max_marks if data.max_marks is not None else default_max
+    max_m = float(data.max_marks) if data.max_marks is not None else float(default_max)
+    if max_m <= 0:
+        raise HTTPException(status_code=400, detail="Maximum marks must be greater than zero.")
     if upload.assignment and upload.assignment.max_marks and max_m > upload.assignment.max_marks:
-        max_m = upload.assignment.max_marks
+        max_m = float(upload.assignment.max_marks)
 
     if data.marks is not None and (data.marks < 0 or data.marks > max_m):
         raise HTTPException(status_code=400, detail=f"Marks must be between 0 and {max_m}")
 
-    now_utc = datetime.now(timezone.utc)
-    if not existing_eval:
-        eval_record = models.Evaluation(
-            upload_id=upload_id,
-            evaluator_id=current_user.id,
-            marks=data.marks,
-            max_marks=max_m,
-            status=data.status,
-            decision=data.decision,
-            comments=data.comments,
-            created_at=now_utc,
-            updated_at=now_utc,
+    normalized_status = normalize_evaluation_status(data.status)
+    if normalized_status not in VALID_EVALUATION_STATUSES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid evaluation status '{data.status}'. Allowed: {sorted(VALID_EVALUATION_STATUSES)}"
         )
-        db.add(eval_record)
-    else:
-        eval_record = existing_eval
-        eval_record.evaluator_id = current_user.id
-        if data.marks is not None:
-            eval_record.marks = data.marks
-        eval_record.max_marks = max_m
-        eval_record.status = data.status
-        eval_record.decision = data.decision
-        eval_record.comments = data.comments
-        eval_record.updated_at = now_utc
 
-    db.commit()
-    db.refresh(eval_record)
+    # Prevent accidental Pending Evaluation when marks are explicitly saved
+    final_marks = data.marks if data.marks is not None else (existing_eval.marks if existing_eval else None)
+    if final_marks is not None and normalized_status in ("Pending Evaluation", "Ready for Review"):
+        if data.decision == "Needs Revision":
+            normalized_status = "Resubmission Requested"
+        else:
+            normalized_status = "Evaluation Completed"
+
+    now_utc = datetime.now(timezone.utc)
+    try:
+        if not existing_eval:
+            eval_record = models.Evaluation(
+                upload_id=upload_id,
+                evaluator_id=current_user.id,
+                marks=data.marks,
+                max_marks=max_m,
+                status=normalized_status,
+                decision=data.decision,
+                comments=data.comments,
+                created_at=now_utc,
+                updated_at=now_utc,
+            )
+            db.add(eval_record)
+        else:
+            eval_record = existing_eval
+            eval_record.evaluator_id = current_user.id
+            if data.marks is not None:
+                eval_record.marks = data.marks
+            eval_record.max_marks = max_m
+            eval_record.status = normalized_status
+            eval_record.decision = data.decision
+            eval_record.comments = data.comments
+            eval_record.updated_at = now_utc
+
+        db.commit()
+        db.refresh(eval_record)
+    except Exception as e:
+        db.rollback()
+        logger.exception(f"Database failure saving evaluation for upload {upload_id}: {e}")
+        raise HTTPException(status_code=500, detail="Database error: could not save evaluation record.")
 
     # Notify student on evaluation completion or resubmission request
-    if data.status in ("Evaluation Completed", "Resubmission Requested", "Requires Further Review") or data.decision == "Needs Revision":
+    if normalized_status in ("Evaluation Completed", "Resubmission Requested", "Requires Further Review") or data.decision == "Needs Revision":
         try:
-            is_resub = data.status == "Resubmission Requested" or data.decision == "Needs Revision"
+            is_resub = normalized_status == "Resubmission Requested" or data.decision == "Needs Revision"
             notif_title = (
                 f"Resubmission Requested: {upload.assignment_title or upload.file_name}"
                 if is_resub else
@@ -4397,16 +4483,30 @@ def submit_evaluation(upload_id: int, data: EvaluationSubmit, current_user: mode
         except Exception as e:
             logger.warning(f"Could not send evaluation notification: {e}")
 
+    statuses = derive_submission_statuses(upload, eval_record)
+    sub_base = "Resubmitted" if (upload.version or 1) > 1 else "Submitted"
+    combined_status = (
+        f"{sub_base} — Evaluated" if normalized_status == "Evaluation Completed"
+        else f"{sub_base} — {normalized_status}"
+    )
+    ev_ts = eval_record.updated_at or eval_record.created_at
     return {
         "success": True,
         "message": "Evaluation saved successfully",
         "evaluation": {
             "upload_id": upload_id,
             "status": eval_record.status,
+            "evaluation_status": statuses["evaluation_status"],
+            "submission_status": statuses["submission_status"],
+            "combined_status": combined_status,
             "marks": eval_record.marks,
             "max_marks": eval_record.max_marks,
             "decision": eval_record.decision,
             "comments": eval_record.comments,
+            "evaluator_id": current_user.id,
+            "evaluator_name": current_user.name,
+            "evaluated_at": format_datetime_ist(ev_ts),
+            "evaluated_at_iso": to_utc_iso(ev_ts),
         }
     }
 
@@ -5071,7 +5171,11 @@ def get_all_uploads(
     eval_map = {
         e.upload_id: e for e in db.query(models.Evaluation).filter(models.Evaluation.upload_id.in_([u.id for u in uploads])).all()
     } if uploads else {}
-    return [serialize_staff_submission(u, eval_map.get(u.id), latest_ids, viewer_user=current_user) for u in uploads]
+    ref_ids = {u.reference_upload_id for u in uploads if getattr(u, "reference_upload_id", None)}
+    ref_map = {
+        r.id: r for r in db.query(models.Upload).filter(models.Upload.id.in_(list(ref_ids))).all()
+    } if ref_ids else {}
+    return [serialize_staff_submission(u, eval_map.get(u.id), latest_ids, ref_map=ref_map, viewer_user=current_user) for u in uploads]
 
 
 @router.get("/admin/uploads/{upload_id}/text")
@@ -5628,7 +5732,11 @@ def get_faculty_submissions(current_user: models.User = Depends(require_roles("f
     eval_map = {
         e.upload_id: e for e in db.query(models.Evaluation).filter(models.Evaluation.upload_id.in_([u.id for u in uploads])).all()
     } if uploads else {}
-    return [serialize_staff_submission(u, eval_map.get(u.id), latest_ids, viewer_user=current_user) for u in uploads]
+    ref_ids = {u.reference_upload_id for u in uploads if getattr(u, "reference_upload_id", None)}
+    ref_map = {
+        r.id: r for r in db.query(models.Upload).filter(models.Upload.id.in_(list(ref_ids))).all()
+    } if ref_ids else {}
+    return [serialize_staff_submission(u, eval_map.get(u.id), latest_ids, ref_map=ref_map, viewer_user=current_user) for u in uploads]
 
 
 @router.get("/faculty/analytics")
@@ -5813,6 +5921,11 @@ def create_assignment(
         raise HTTPException(status_code=400, detail="Due date must be after the start date.")
     if late_dt and late_dt <= due_dt:
         raise HTTPException(status_code=400, detail="Late submission deadline must be after the due date.")
+
+    if data.max_marks is not None and data.max_marks <= 0:
+        raise HTTPException(status_code=400, detail="Maximum marks must be greater than zero.")
+    if data.max_file_size_mb is not None and data.max_file_size_mb <= 0:
+        raise HTTPException(status_code=400, detail="Maximum file size must be greater than zero.")
 
     valid_statuses = ["Draft", "Scheduled", "Published", "Active", "Closed", "Archived"]
     init_status = data.status or "Active"
@@ -6003,6 +6116,9 @@ def list_assignments(
                 "marks_awarded": eval_record.marks if eval_record else None,
                 "evaluation_feedback": eval_record.comments if eval_record else None,
                 "evaluation_decision": eval_record.decision if eval_record else None,
+                "evaluator_name": eval_record.evaluator.name if (eval_record and getattr(eval_record, "evaluator", None)) else None,
+                "evaluated_at": format_datetime_ist(eval_record.updated_at or eval_record.created_at) if (eval_record and (eval_record.updated_at or eval_record.created_at)) else None,
+                "evaluated_at_iso": to_utc_iso(eval_record.updated_at or eval_record.created_at) if (eval_record and (eval_record.updated_at or eval_record.created_at)) else None,
                 "my_submission": {
                     "id": my_sub.id,
                     "assignment_id": my_sub.assignment_id,
@@ -6020,6 +6136,9 @@ def list_assignments(
                     "max_marks": eval_record.max_marks if (eval_record and eval_record.max_marks is not None) else a.max_marks,
                     "comments": eval_record.comments if eval_record else None,
                     "decision": eval_record.decision if eval_record else None,
+                    "evaluator_name": eval_record.evaluator.name if (eval_record and getattr(eval_record, "evaluator", None)) else None,
+                    "evaluated_at": format_datetime_ist(eval_record.updated_at or eval_record.created_at) if (eval_record and (eval_record.updated_at or eval_record.created_at)) else None,
+                    "evaluated_at_iso": to_utc_iso(eval_record.updated_at or eval_record.created_at) if (eval_record and (eval_record.updated_at or eval_record.created_at)) else None,
                 } if my_sub else None,
             })
         return result
@@ -6243,10 +6362,14 @@ def update_assignment(
     if data.late_deadline is not None:
         assign.late_deadline = parse_date_str(data.late_deadline) if data.late_deadline else None
     if data.max_marks is not None:
+        if data.max_marks <= 0:
+            raise HTTPException(status_code=400, detail="Maximum marks must be greater than zero.")
         assign.max_marks = data.max_marks
     if data.allowed_formats is not None:
         assign.allowed_formats = data.allowed_formats
     if data.max_file_size_mb is not None:
+        if data.max_file_size_mb <= 0:
+            raise HTTPException(status_code=400, detail="Maximum file size must be greater than zero.")
         assign.max_file_size_mb = data.max_file_size_mb
     if data.status is not None:
         valid_statuses = ["Draft", "Published", "Scheduled", "Active", "Closed", "Archived"]
@@ -6500,13 +6623,13 @@ def get_assignment_analytics(
         .filter(
             models.Evaluation.upload_id.in_(sub_ids),
             models.Evaluation.status == "Evaluation Completed",
-            models.Evaluation.marks != None,
         )
         .all()
         if sub_ids else []
     )
     evaluated_count = len(evaluations)
-    avg_marks = round(sum(e.marks for e in evaluations) / evaluated_count, 1) if evaluated_count > 0 else None
+    graded_marks = [e.marks for e in evaluations if e.marks is not None]
+    avg_marks = round(sum(graded_marks) / len(graded_marks), 1) if graded_marks else None
     completion_rate = round((total_subs / total_eligible) * 100, 1) if total_eligible > 0 else 0.0
 
     return {

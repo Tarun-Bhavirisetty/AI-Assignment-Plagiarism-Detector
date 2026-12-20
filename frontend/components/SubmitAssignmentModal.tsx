@@ -204,10 +204,10 @@ export function SubmitAssignmentModal({
         );
       }
 
+      onSuccess();
       setTimeout(() => {
-        onSuccess();
         onClose();
-      }, 1500);
+      }, 1200);
     } catch (err: any) {
       const status = err.response?.status;
       if (status === 401) {

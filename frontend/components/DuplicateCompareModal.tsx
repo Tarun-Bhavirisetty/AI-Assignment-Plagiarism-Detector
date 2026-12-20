@@ -68,7 +68,10 @@ export default function DuplicateCompareModal({
   const [evalCanEvaluate, setEvalCanEvaluate] = useState<boolean>(false);
   const [evalMarks, setEvalMarks] = useState<string>('');
   const [evalMaxMarks, setEvalMaxMarks] = useState<number>(100);
-  const [evalStatus, setEvalStatus] = useState<string>('Pending Evaluation');
+  const [evalStatus, setEvalStatus] = useState<string>('Evaluation Completed');
+  const [evalStoredStatus, setEvalStoredStatus] = useState<string | null>(null);
+  const [evalEvaluatorName, setEvalEvaluatorName] = useState<string | null>(null);
+  const [evalUpdatedAt, setEvalUpdatedAt] = useState<string | null>(null);
   const [evalDecision, setEvalDecision] = useState<string>('Cleared');
   const [evalComments, setEvalComments] = useState<string>('');
   const [evalSaving, setEvalSaving] = useState(false);
@@ -84,7 +87,15 @@ export default function DuplicateCompareModal({
     setCurrentEvidenceIdx(0);
     setEvidenceJumpNonce(0);
     setEvalError(null);
+    setEvalSaved(false);
     setEvalCanEvaluate(false);
+    setEvalMarks('');
+    setEvalComments('');
+    setEvalDecision('Cleared');
+    setEvalStatus('Evaluation Completed');
+    setEvalStoredStatus(null);
+    setEvalEvaluatorName(null);
+    setEvalUpdatedAt(null);
     setUserRole(localStorage.getItem('role'));
 
     const fetchComparison = async () => {
@@ -119,9 +130,23 @@ export default function DuplicateCompareModal({
         const res = await api.get(`/evaluations/${uploadId}`);
         if (cancelled) return;
         if (res.data) {
-          if (res.data.marks !== null && res.data.marks !== undefined) setEvalMarks(String(res.data.marks));
+          const hasMarks = res.data.marks !== null && res.data.marks !== undefined;
+          if (hasMarks) setEvalMarks(String(res.data.marks));
           if (res.data.max_marks !== null && res.data.max_marks !== undefined) setEvalMaxMarks(Number(res.data.max_marks));
-          if (res.data.status) setEvalStatus(res.data.status);
+          const storedSt = res.data.status || 'Pending Evaluation';
+          setEvalStoredStatus(storedSt);
+          // Avoid silently re-saving Pending Evaluation when evaluator enters marks
+          if (
+            storedSt === 'Pending Evaluation' ||
+            storedSt === 'Submitted' ||
+            storedSt === 'Ready for Review'
+          ) {
+            setEvalStatus('Evaluation Completed');
+          } else {
+            setEvalStatus(storedSt);
+          }
+          setEvalEvaluatorName(res.data.evaluator_name || null);
+          setEvalUpdatedAt(res.data.updated_at || null);
           if (res.data.decision) setEvalDecision(res.data.decision);
           if (res.data.comments) setEvalComments(res.data.comments);
           if (typeof res.data.can_evaluate === 'boolean') setEvalCanEvaluate(res.data.can_evaluate);
@@ -140,6 +165,7 @@ export default function DuplicateCompareModal({
 
   const handleSaveEvaluation = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (evalSaving) return;
     if (!evalCanEvaluate) {
       setEvalError("Access denied: only the assignment creator/owner or an Administrator can evaluate this submission.");
       return;
@@ -154,17 +180,30 @@ export default function DuplicateCompareModal({
         setEvalSaving(false);
         return;
       }
+      const nextStatus =
+        parsedMarks !== null && (evalStatus === 'Pending Evaluation' || evalStatus === 'Ready for Review')
+          ? (evalDecision === 'Needs Revision' ? 'Resubmission Requested' : 'Evaluation Completed')
+          : evalStatus;
       const payload: Record<string, any> = {
         max_marks: evalMaxMarks || 100.0,
-        status: evalStatus,
+        status: nextStatus,
         decision: evalDecision,
         comments: evalComments,
         marks: parsedMarks,
       };
-      await api.post(`/evaluations/${uploadId}`, payload);
+      const res = await api.post(`/evaluations/${uploadId}`, payload);
+      const saved = res.data?.evaluation;
+      if (saved) {
+        if (saved.status) {
+          setEvalStatus(saved.status);
+          setEvalStoredStatus(saved.status);
+        }
+        if (saved.evaluator_name) setEvalEvaluatorName(saved.evaluator_name);
+        if (saved.evaluated_at) setEvalUpdatedAt(saved.evaluated_at);
+        if (saved.marks !== null && saved.marks !== undefined) setEvalMarks(String(saved.marks));
+      }
       setEvalSaved(true);
       if (onUpdated) onUpdated();
-      setTimeout(() => setEvalSaved(false), 2500);
     } catch (err: any) {
       setEvalError(err.response?.data?.detail || "Failed to save evaluation.");
     } finally {
@@ -785,9 +824,29 @@ export default function DuplicateCompareModal({
                                 placeholder="e.g. 85"
                                 className="w-full px-3 py-2 bg-muted/40 border border-border rounded-xl text-foreground focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none transition-all disabled:opacity-60"
                                 value={evalMarks}
-                                onChange={(e) => setEvalMarks(e.target.value)}
+                                onChange={(e) => {
+                                  const v = e.target.value;
+                                  setEvalMarks(v);
+                                  if (
+                                    v.trim() !== '' &&
+                                    (evalStatus === 'Pending Evaluation' || evalStatus === 'Ready for Review')
+                                  ) {
+                                    setEvalStatus('Evaluation Completed');
+                                  }
+                                }}
                               />
                             </div>
+
+                            {evalStoredStatus && (
+                              <p className="text-[11px] text-muted-foreground">
+                                Current saved status:{" "}
+                                <strong className="text-foreground">
+                                  {evalStoredStatus === 'Evaluation Completed' ? 'Evaluated' : evalStoredStatus}
+                                </strong>
+                                {evalEvaluatorName ? ` · by ${evalEvaluatorName}` : ''}
+                                {evalUpdatedAt ? ` · ${evalUpdatedAt}` : ''}
+                              </p>
+                            )}
 
                             <div>
                               <label className="text-muted-foreground block mb-1 font-medium">Review Status</label>
@@ -796,12 +855,12 @@ export default function DuplicateCompareModal({
                                 value={evalStatus}
                                 onChange={(e) => setEvalStatus(e.target.value)}
                               >
-                                <option value="Pending Evaluation">Pending Evaluation</option>
-                                <option value="Ready for Review">Ready for Review</option>
+                                <option value="Evaluation Completed">Evaluated (Evaluation Completed)</option>
                                 <option value="Under Review">Under Review</option>
-                                <option value="Evaluation Completed">Evaluation Completed</option>
                                 <option value="Resubmission Requested">Resubmission Requested</option>
                                 <option value="Requires Further Review">Requires Further Review</option>
+                                <option value="Ready for Review">Ready for Review</option>
+                                <option value="Pending Evaluation">Pending Evaluation</option>
                               </select>
                             </div>
 
@@ -855,8 +914,10 @@ export default function DuplicateCompareModal({
                                 Read-Only: Only the assignment creator/owner or an Administrator can evaluate this submission.
                               </p>
                             )}
-                            <p><strong>Marks:</strong> {evalMarks ? `${evalMarks} / ${evalMaxMarks}` : "Not evaluated yet"}</p>
-                            <p><strong>Status:</strong> {evalStatus}</p>
+                            <p><strong>Marks:</strong> {evalMarks !== '' ? `${evalMarks} / ${evalMaxMarks}` : "Not evaluated yet"}</p>
+                            <p><strong>Status:</strong> {evalStatus === 'Evaluation Completed' ? 'Evaluated' : evalStatus}</p>
+                            {evalEvaluatorName && <p><strong>Evaluator:</strong> {evalEvaluatorName}</p>}
+                            {evalUpdatedAt && <p><strong>Evaluated At:</strong> {evalUpdatedAt}</p>}
                             <p><strong>Decision:</strong> {evalDecision}</p>
                             {evalComments && (
                               <p className="pt-1 border-t border-border mt-1">

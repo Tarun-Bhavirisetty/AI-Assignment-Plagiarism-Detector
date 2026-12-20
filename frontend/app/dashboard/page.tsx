@@ -355,6 +355,7 @@ export default function Dashboard() {
       document.body.appendChild(link);
       link.click();
       if (link.parentNode) link.parentNode.removeChild(link);
+      setTimeout(() => window.URL.revokeObjectURL(url), 1000);
     } catch (err) {
       console.error("Download failed", err);
       alert("Failed to download file");
@@ -385,7 +386,7 @@ export default function Dashboard() {
           ((u.similarity_score !== null && u.similarity_score !== undefined && u.similarity_score >= 80) || u.is_duplicate)
       ).length;
       const pendingEval = secUploads.filter(
-        (u) => !u.evaluation_status || u.evaluation_status === "Pending Evaluation"
+        (u) => u.evaluation_status !== "Evaluation Completed"
       ).length;
       const completedEval = secUploads.filter(
         (u) => u.evaluation_status === "Evaluation Completed"
@@ -474,6 +475,8 @@ export default function Dashboard() {
         !query ||
         (u.file_name && u.file_name.toLowerCase().includes(query)) ||
         (u.uploaded_by_name && u.uploaded_by_name.toLowerCase().includes(query)) ||
+        (u.uploaded_by_email && u.uploaded_by_email.toLowerCase().includes(query)) ||
+        (u.registration_number && u.registration_number.toLowerCase().includes(query)) ||
         (u.assignment_title && u.assignment_title.toLowerCase().includes(query));
       const matchSection = filterSection ? u.section_name === filterSection : true;
       const matchAssignment = filterAssignment
@@ -1153,7 +1156,7 @@ export default function Dashboard() {
                     <th className="px-5 py-3 font-semibold">File & Version</th>
                     <th className="px-5 py-3 font-semibold">Submitted (IST)</th>
                     <th className="px-5 py-3 font-semibold text-center">Similarity</th>
-                    <th className="px-5 py-3 font-semibold text-center">Status</th>
+                    <th className="px-5 py-3 font-semibold text-center">Evaluation &amp; Marks</th>
                     <th className="px-5 py-3 font-semibold text-right">Actions</th>
                   </tr>
                 </thead>
@@ -1256,17 +1259,35 @@ export default function Dashboard() {
                           )}
                         </td>
                         <td className="px-5 py-3.5 text-center">
-                          <span
-                            className={`px-2 py-0.5 text-[10px] rounded-full font-bold border ${
-                              upload.evaluation_status === "Evaluation Completed"
-                                ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20"
-                                : upload.evaluation_status === "Resubmission Requested"
-                                ? "bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20"
-                                : "bg-blue-500/10 text-blue-600 dark:text-blue-400 border-blue-500/20"
-                            }`}
-                          >
-                            {upload.evaluation_status || "Pending"}
-                          </span>
+                          <div className="flex flex-col items-center gap-0.5">
+                            <span
+                              className={`px-2 py-0.5 text-[10px] rounded-full font-bold border ${
+                                upload.evaluation_status === "Evaluation Completed"
+                                  ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20"
+                                  : upload.evaluation_status === "Resubmission Requested"
+                                  ? "bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20"
+                                  : upload.evaluation_status === "Under Review"
+                                  ? "bg-blue-500/10 text-blue-600 dark:text-blue-400 border-blue-500/20"
+                                  : "bg-yellow-500/10 text-yellow-600 dark:text-yellow-400 border-yellow-500/20"
+                              }`}
+                            >
+                              {upload.evaluation_status === "Evaluation Completed"
+                                ? "Evaluated"
+                                : upload.evaluation_status || "Pending Evaluation"}
+                            </span>
+                            {upload.marks !== null && upload.marks !== undefined && (
+                              <span className="text-[11px] font-bold font-mono text-emerald-600 dark:text-emerald-400">
+                                {upload.marks} / {upload.max_marks || 100}
+                              </span>
+                            )}
+                            {(upload.evaluator_name || upload.evaluated_at) && (
+                              <span className="text-[10px] text-muted-foreground font-mono">
+                                {upload.evaluator_name ? `${upload.evaluator_name}` : ""}
+                                {upload.evaluator_name && upload.evaluated_at ? " · " : ""}
+                                {upload.evaluated_at || ""}
+                              </span>
+                            )}
+                          </div>
                         </td>
                         <td className="px-5 py-3.5 text-right space-x-1.5">
                           <button
@@ -1841,10 +1862,12 @@ export default function Dashboard() {
             setSelectedUploadId(null);
             fetchUploads();
             fetchAnalytics();
+            setAssignmentRefreshTrigger((prev) => prev + 1);
           }}
           onUpdated={() => {
             fetchUploads();
             fetchAnalytics();
+            setAssignmentRefreshTrigger((prev) => prev + 1);
           }}
         />
       )}

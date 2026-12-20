@@ -54,17 +54,29 @@ export default function UploadBox() {
     e.preventDefault();
     e.stopPropagation();
     setDragActive(false);
+    if (uploading || result) return;
     if (e.dataTransfer.files && e.dataTransfer.files[0]) {
-      setFile(e.dataTransfer.files[0]);
+      const f = e.dataTransfer.files[0];
+      if (f.size > 50 * 1024 * 1024) {
+        setError("File exceeds the 50 MB upload limit.");
+        return;
+      }
+      setFile(f);
       setResult(null);
       setError(null);
     }
-  }, []);
+  }, [uploading, result]);
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     e.preventDefault();
+    if (uploading || result) return;
     if (e.target.files && e.target.files[0]) {
-      setFile(e.target.files[0]);
+      const f = e.target.files[0];
+      if (f.size > 50 * 1024 * 1024) {
+        setError("File exceeds the 50 MB upload limit.");
+        return;
+      }
+      setFile(f);
       setResult(null);
       setError(null);
     }
@@ -147,8 +159,9 @@ export default function UploadBox() {
       >
         <input 
           type="file" 
-          onChange={handleChange} 
-          className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+          onChange={handleChange}
+          disabled={uploading || !!result}
+          className="absolute inset-0 w-full h-full opacity-0 cursor-pointer disabled:cursor-not-allowed"
         />
         <UploadCloud className={`w-14 h-14 mb-4 ${dragActive ? 'text-primary scale-110' : 'text-muted-foreground/60'} transition-transform duration-300`} />
         <h3 className="text-base font-bold mb-1 text-foreground">Drag & Drop your file here</h3>

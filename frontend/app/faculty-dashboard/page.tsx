@@ -103,11 +103,10 @@ export default function FacultyDashboard() {
       });
 
       setFeedbackSuccess(true);
-      fetchData();
-      setTimeout(() => {
-        setFeedbackSuccess(false);
-        setFeedbackUpload(null);
-      }, 1500);
+      setRefreshAssignmentsTrigger((prev) => prev + 1);
+      await fetchData();
+      setFeedbackUpload(null);
+      setFeedbackSuccess(false);
     } catch (err: any) {
       setFeedbackError(err.response?.data?.detail || "Failed to submit faculty feedback.");
     } finally {
@@ -410,7 +409,9 @@ export default function FacultyDashboard() {
                         <span
                           className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold ${
                             sub.evaluation_status === "Evaluation Completed"
-                              ? "bg-blue-500/10 text-blue-500 border border-blue-500/20"
+                              ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20"
+                              : sub.evaluation_status === "Resubmission Requested"
+                              ? "bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/20"
                               : "bg-muted text-muted-foreground"
                           }`}
                         >
@@ -419,12 +420,19 @@ export default function FacultyDashboard() {
                           ) : (
                             <Clock className="w-3 h-3" />
                           )}
-                          <span>{sub.evaluation_status}</span>
+                          <span>
+                            {sub.evaluation_status === "Evaluation Completed"
+                              ? "Evaluated"
+                              : sub.evaluation_status || "Pending Evaluation"}
+                          </span>
                         </span>
                         {sub.marks !== null && sub.marks !== undefined && (
                           <span className="ml-2 text-xs font-bold text-foreground">
                             {sub.marks}/{sub.max_marks || 100}
                           </span>
+                        )}
+                        {sub.evaluated_at && sub.evaluation_status === "Evaluation Completed" && (
+                          <div className="text-[10px] text-muted-foreground font-mono mt-0.5">{sub.evaluated_at}</div>
                         )}
                       </td>
                       <td className="px-5 py-4 text-right whitespace-nowrap">
@@ -500,8 +508,15 @@ export default function FacultyDashboard() {
       {compareUploadId && (
         <DuplicateCompareModal
           uploadId={compareUploadId}
-          onClose={() => { setCompareUploadId(null); fetchData(); }}
-          onUpdated={fetchData}
+          onClose={() => {
+            setCompareUploadId(null);
+            setRefreshAssignmentsTrigger((prev) => prev + 1);
+            fetchData();
+          }}
+          onUpdated={() => {
+            setRefreshAssignmentsTrigger((prev) => prev + 1);
+            fetchData();
+          }}
         />
       )}
 
